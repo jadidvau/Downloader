@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
@@ -81,10 +82,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (!sharedText.isNullOrBlank()) {
-                viewModel.enqueueSharedUrl(sharedText)
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                if (intent.type == "text/plain") {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    if (!sharedText.isNullOrBlank()) {
+                        viewModel.handleIncomingExternalLink(
+                            rawText = sharedText,
+                            mimeType = null,
+                            isViewAction = false
+                        )
+                    }
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val targetUrl = intent.dataString
+                if (!targetUrl.isNullOrBlank()) {
+                    viewModel.handleIncomingExternalLink(
+                        rawText = targetUrl,
+                        mimeType = intent.type,
+                        isViewAction = true
+                    )
+                }
             }
         }
     }

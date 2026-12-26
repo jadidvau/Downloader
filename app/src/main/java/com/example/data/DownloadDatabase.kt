@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.webkit.URLUtil
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -13,7 +14,10 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
+import java.net.URLDecoder
 import java.util.Locale
 
 enum class DownloadStatus {
@@ -64,7 +68,12 @@ data class DownloadEntity(
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    // Captured browser request headers for authenticated/protected Range downloads
+    val cookieHeader: String? = null,
+    val userAgentHeader: String? = null,
+    val refererHeader: String? = null,
+    val contentDispositionHeader: String? = null
 ) {
     val downloadStatus: DownloadStatus
         get() = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.QUEUED)
@@ -260,7 +269,7 @@ interface SegmentDao {
 
 @Database(
     entities = [DownloadEntity::class, SegmentEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class DownloadDatabase : RoomDatabase() {
@@ -271,6 +280,15 @@ abstract class DownloadDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: DownloadDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN cookieHeader TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN userAgentHeader TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN refererHeader TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN contentDispositionHeader TEXT")
+            }
+        }
+
         fun getInstance(context: Context): DownloadDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -278,6 +296,7 @@ abstract class DownloadDatabase : RoomDatabase() {
                     DownloadDatabase::class.java,
                     "quantum_downloads.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
@@ -368,6 +387,14 @@ class DownloadRepository(
 }
 
 object FormatUtils {
+    private val DIRECT_DOWNLOAD_EXTENSIONS = setOf(
+        "mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "m4v", "3gp", "ts",
+        "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus",
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "img",
+        "apk", "xapk", "apks", "exe", "dmg", "msi", "deb", "rpm",
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "csv", "txt", "bin"
+    )
+
     fun formatBytes(bytes: Long): String {
         if (bytes < 0L) return "Unknown"
         if (bytes < 1024L) return "$bytes B"
@@ -382,7 +409,6 @@ object FormatUtils {
     fun formatSpeedMBps(bytesPerSec: Long): String {
         val mbps = bytesPerSec.coerceAtLeast(0L) / (1024.0 * 1024.0)
         return when {
-            mbps >= 100.0 -> String.format(Locale.US, "%.1f", mbps)
             mbps >= 10.0 -> String.format(Locale.US, "%.1f", mbps)
             else -> String.format(Locale.US, "%.2f", mbps)
         }
@@ -416,5 +442,86 @@ object FormatUtils {
             .trim()
             .trim('.')
         return cleaned.ifBlank { "quantum_download_${System.currentTimeMillis()}" }.take(120)
+    }
+
+    /**
+     * Parses RFC 5987 `filename*=UTF-8''...` and standard `filename="..."` from
+     * Content-Disposition, falling back to Android's URLUtil.guessFileName().
+     */
+    fun extractSmartFileName(
+        url: String,
+        contentDisposition: String?,
+        mimeType: String?
+    ): String {
+        if (!contentDisposition.isNullOrBlank()) {
+            val utf8Match = Regex("filename\\*\\s*=\\s*(?:UTF-8|utf-8)''([^;]+)")
+                .find(contentDisposition)
+            if (utf8Match != null) {
+                val decoded = runCatching {
+                    URLDecoder.decode(utf8Match.groupValues[1].trim().trim('"'), "UTF-8")
+                }.getOrNull()
+                if (!decoded.isNullOrBlank()) return sanitizeFileName(decoded)
+            }
+            val quotedMatch = Regex("filename\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                .find(contentDisposition)
+            if (quotedMatch != null) {
+                val candidate = quotedMatch.groupValues[1].trim()
+                if (candidate.isNotBlank()) return sanitizeFileName(candidate)
+            }
+            val plainMatch = Regex("filename\\s*=\\s*([^;\\s]+)", RegexOption.IGNORE_CASE)
+                .find(contentDisposition)
+            if (plainMatch != null) {
+                val candidate = plainMatch.groupValues[1].trim().trim('"')
+                if (candidate.isNotBlank()) return sanitizeFileName(candidate)
+            }
+        }
+
+        val guessed = runCatching {
+            URLUtil.guessFileName(url, contentDisposition, mimeType)
+        }.getOrNull()
+        if (!guessed.isNullOrBlank() && guessed != "downloadfile.bin") {
+            return sanitizeFileName(guessed)
+        }
+
+        val pathSegment = url.substringBefore('?').substringBefore('#').trimEnd('/').substringAfterLast('/')
+        val decodedSegment = runCatching { URLDecoder.decode(pathSegment, "UTF-8") }.getOrDefault(pathSegment)
+        if (decodedSegment.isNotBlank() && !decodedSegment.startsWith("http")) {
+            return sanitizeFileName(decodedSegment)
+        }
+
+        return sanitizeFileName(guessed ?: "quantum_file_${System.currentTimeMillis()}")
+    }
+
+    /**
+     * Checks whether a URL looks like a direct downloadable file (used for Chrome handoff routing).
+     */
+    fun looksLikeDirectDownloadUrl(url: String, mimeType: String? = null): Boolean {
+        if (!mimeType.isNullOrBlank()) {
+            val cleanMime = mimeType.substringBefore(';').trim().lowercase()
+            if (cleanMime == "text/html" || cleanMime == "application/xhtml+xml") return false
+            if (cleanMime.startsWith("video/") ||
+                cleanMime.startsWith("audio/") ||
+                cleanMime == "application/octet-stream" ||
+                cleanMime == "application/zip" ||
+                cleanMime == "application/pdf" ||
+                cleanMime == "application/vnd.android.package-archive" ||
+                cleanMime == "application/x-rar-compressed" ||
+                cleanMime == "application/x-7z-compressed"
+            ) {
+                return true
+            }
+        }
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        val ext = path.substringAfterLast('.', "")
+        if (ext in DIRECT_DOWNLOAD_EXTENSIONS) return true
+        val lowerUrl = url.lowercase()
+        if (lowerUrl.contains("response-content-disposition=") ||
+            lowerUrl.contains("content-disposition=attachment") ||
+            lowerUrl.contains("download=1") ||
+            lowerUrl.contains("dl=1")
+        ) {
+            return true
+        }
+        return false
     }
 }

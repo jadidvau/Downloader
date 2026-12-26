@@ -126,11 +126,16 @@ fun NetworkInterfaceCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp)
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(if (active) accent.copy(alpha = 0.16f) else Color(0xFF1D2534)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -138,13 +143,13 @@ fun NetworkInterfaceCard(
                             imageVector = icon,
                             contentDescription = null,
                             tint = if (active) accent else QuantumTextMuted,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(7.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
                         color = if (active) QuantumTextPrimary else QuantumTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

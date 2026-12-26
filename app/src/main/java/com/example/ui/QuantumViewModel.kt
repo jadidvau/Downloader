@@ -3,15 +3,16 @@ package com.example.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.QuantumApp
 import com.example.data.DownloadEntity
 import com.example.data.DownloadStatus
+import com.example.data.FormatUtils
 import com.example.data.QuantumSettings
 import com.example.data.SegmentEntity
+import com.example.engine.DownloadRequestHeaders
 import com.example.network.NetworkTelemetry
 import com.example.service.DownloadService
 import com.example.updater.ReleaseInfo
@@ -27,6 +28,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
+
+enum class AppTab(val label: String) {
+    DOWNLOADS("Downloads"),
+    BROWSER("Browser")
+}
 
 enum class DownloadFilter(val label: String) {
     ALL("All"),
@@ -46,6 +52,9 @@ data class DashboardUiState(
 ) {
     val activeDownloads: List<DownloadEntity>
         get() = downloads.filter { it.downloadStatus != DownloadStatus.COMPLETED }
+
+    val runningDownloadsCount: Int
+        get() = downloads.count { it.downloadStatus.isActive }
 
     val completedDownloads: List<DownloadEntity>
         get() = downloads.filter { it.downloadStatus == DownloadStatus.COMPLETED }
@@ -69,11 +78,26 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     private val _urlInput = MutableStateFlow("")
     private val _selectedFilter = MutableStateFlow(DownloadFilter.ALL)
     private val _showSettings = MutableStateFlow(false)
+    private val _selectedTab = MutableStateFlow(AppTab.DOWNLOADS)
+    private val _pendingBrowserUrl = MutableStateFlow<String?>(null)
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
+    val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
+    val pendingBrowserUrl: StateFlow<String?> = _pendingBrowserUrl.asStateFlow()
     val updateState: StateFlow<UpdateUiState> = updateManager.state
+
+    init {
+        // Automatically route HTML landing pages detected by the engine straight to Quantum Browser
+        viewModelScope.launch {
+            downloadEngine.browserRedirectEvents.collect { event ->
+                _pendingBrowserUrl.value = event.url
+                _selectedTab.value = AppTab.BROWSER
+                _events.tryEmit(event.reason)
+            }
+        }
+    }
 
     private val localUiFlow = combine(_urlInput, _selectedFilter, _showSettings) { url, filter, settings ->
         Triple(url, filter, settings)
@@ -116,6 +140,22 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         )
     )
 
+    fun selectTab(tab: AppTab) {
+        _selectedTab.value = tab
+    }
+
+    fun openInBrowser(url: String, bannerMessage: String? = null) {
+        _pendingBrowserUrl.value = url
+        _selectedTab.value = AppTab.BROWSER
+        if (!bannerMessage.isNullOrBlank()) {
+            _events.tryEmit(bannerMessage)
+        }
+    }
+
+    fun consumePendingBrowserUrl() {
+        _pendingBrowserUrl.value = null
+    }
+
     fun onUrlChanged(value: String) {
         _urlInput.value = value
     }
@@ -149,7 +189,13 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     fun startDownloadFromInput() {
         val raw = _urlInput.value.trim()
         if (!isValidDirectUrl(raw)) {
-            _events.tryEmit("Enter a valid http:// or https:// direct download URL")
+            // If user typed plain search terms or a domain without scheme, jump straight to Browser!
+            if (raw.isNotBlank()) {
+                _urlInput.value = ""
+                openInBrowser(raw, "Opening in Quantum Browser")
+            } else {
+                _events.tryEmit("Enter a valid http:// or https:// download URL")
+            }
             return
         }
         _urlInput.value = ""
@@ -157,11 +203,49 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         _events.tryEmit("Quantum engine started (${preferences.settings.value.maxThreads} max threads)")
     }
 
-    fun enqueueSharedUrl(rawUrl: String) {
-        val extracted = Regex("https?://\\S+").find(rawUrl)?.value ?: rawUrl.trim()
-        if (isValidDirectUrl(extracted)) {
-            _urlInput.value = extracted
-            _events.tryEmit("URL captured from Share menu — tap Download to start")
+    /**
+     * Triggered by QuantumBrowserScreen's WebView DownloadListener.
+     * Hands over exact URL, cookies, User-Agent, Referer, Content-Disposition, and MIME type.
+     */
+    fun onBrowserInterceptDownload(
+        url: String,
+        fileName: String,
+        headers: DownloadRequestHeaders
+    ) {
+        DownloadService.startDownload(
+            context = app,
+            url = url,
+            fileName = fileName,
+            headers = headers
+        )
+        _selectedTab.value = AppTab.DOWNLOADS
+        _selectedFilter.value = DownloadFilter.ALL
+        _events.tryEmit("Intercepted $fileName — downloading with ${preferences.settings.value.maxThreads} max threads")
+    }
+
+    /**
+     * Smart router for links arriving from Chrome / other browsers via ACTION_SEND or ACTION_VIEW.
+     */
+    fun handleIncomingExternalLink(rawText: String, mimeType: String? = null, isViewAction: Boolean = false) {
+        val extracted = Regex("https?://\\S+").find(rawText)?.value?.trimEnd('.', ',', ')') ?: rawText.trim()
+        if (!isValidDirectUrl(extracted)) return
+
+        val isDirectFile = FormatUtils.looksLikeDirectDownloadUrl(extracted, mimeType) ||
+            (isViewAction && !mimeType.isNullOrBlank() && !mimeType.startsWith("text/html", ignoreCase = true))
+
+        if (isDirectFile) {
+            DownloadService.startDownload(
+                context = app,
+                url = extracted,
+                headers = DownloadRequestHeaders(mimeType = mimeType)
+            )
+            _selectedTab.value = AppTab.DOWNLOADS
+            _events.tryEmit("External link captured — starting Quantum download")
+        } else {
+            openInBrowser(
+                url = extracted,
+                bannerMessage = "Opened in Quantum Browser — tap Download to intercept"
+            )
         }
     }
 

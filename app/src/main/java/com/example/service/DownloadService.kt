@@ -16,6 +16,7 @@ import com.example.MainActivity
 import com.example.QuantumApp
 import com.example.R
 import com.example.data.FormatUtils
+import com.example.engine.DownloadRequestHeaders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,10 +48,18 @@ class DownloadService : Service() {
             ACTION_START_URL -> {
                 val url = intent?.getStringExtra(EXTRA_URL)
                 val fileName = intent?.getStringExtra(EXTRA_FILE_NAME)
+                val headers = DownloadRequestHeaders(
+                    cookie = intent?.getStringExtra(EXTRA_COOKIE),
+                    userAgent = intent?.getStringExtra(EXTRA_USER_AGENT),
+                    referer = intent?.getStringExtra(EXTRA_REFERER),
+                    contentDisposition = intent?.getStringExtra(EXTRA_CONTENT_DISPOSITION),
+                    mimeType = intent?.getStringExtra(EXTRA_MIME_TYPE),
+                    contentLength = intent?.getLongExtra(EXTRA_CONTENT_LENGTH, -1L) ?: -1L
+                )
                 if (!url.isNullOrBlank()) {
                     promoteToForeground(buildNotification(1, 0, 0L, 0L, 0L, isPaused = false))
                     serviceScope.launch(Dispatchers.IO) {
-                        app.downloadEngine.enqueueDownload(url, fileName)
+                        app.downloadEngine.enqueueDownload(url, fileName, headers)
                     }
                     startNotificationMonitor()
                 }
@@ -244,6 +253,12 @@ class DownloadService : Service() {
         const val EXTRA_URL = "extra_url"
         const val EXTRA_FILE_NAME = "extra_file_name"
         const val EXTRA_DOWNLOAD_ID = "extra_download_id"
+        const val EXTRA_COOKIE = "extra_cookie"
+        const val EXTRA_USER_AGENT = "extra_user_agent"
+        const val EXTRA_REFERER = "extra_referer"
+        const val EXTRA_CONTENT_DISPOSITION = "extra_content_disposition"
+        const val EXTRA_MIME_TYPE = "extra_mime_type"
+        const val EXTRA_CONTENT_LENGTH = "extra_content_length"
 
         fun ensureNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -260,11 +275,22 @@ class DownloadService : Service() {
             }
         }
 
-        fun startDownload(context: Context, url: String, fileName: String? = null) {
+        fun startDownload(
+            context: Context,
+            url: String,
+            fileName: String? = null,
+            headers: DownloadRequestHeaders = DownloadRequestHeaders()
+        ) {
             val intent = Intent(context, DownloadService::class.java).apply {
                 action = ACTION_START_URL
                 putExtra(EXTRA_URL, url)
                 if (!fileName.isNullOrBlank()) putExtra(EXTRA_FILE_NAME, fileName)
+                headers.cookie?.let { putExtra(EXTRA_COOKIE, it) }
+                headers.userAgent?.let { putExtra(EXTRA_USER_AGENT, it) }
+                headers.referer?.let { putExtra(EXTRA_REFERER, it) }
+                headers.contentDisposition?.let { putExtra(EXTRA_CONTENT_DISPOSITION, it) }
+                headers.mimeType?.let { putExtra(EXTRA_MIME_TYPE, it) }
+                if (headers.contentLength > 0L) putExtra(EXTRA_CONTENT_LENGTH, headers.contentLength)
             }
             ContextCompat.startForegroundService(context, intent)
         }

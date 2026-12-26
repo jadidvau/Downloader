@@ -7,6 +7,8 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_pause_all">Pause All</string>
     <string name="action_resume_all">Resume All</string>
+    <string name="nav_downloads">Downloads</string>
+    <string name="nav_browser">Browser</string>
     <string name="cd_wifi_toggle">Toggle Wi-Fi acceleration</string>
     <string name="cd_mobile_toggle">Toggle Mobile Data acceleration</string>
     <string name="cd_paste_url">Paste URL from clipboard</string>
@@ -22,4 +24,8 @@
     <string name="cd_delete_item">Delete download entry</string>
     <string name="cd_clear_url">Clear URL input</string>
     <string name="cd_close_dialog">Close dialog</string>
+    <string name="cd_browser_back">Navigate back</string>
+    <string name="cd_browser_forward">Navigate forward</string>
+    <string name="cd_browser_reload">Reload page</string>
+    <string name="cd_browser_home">Go to Google home</string>
 </resources>

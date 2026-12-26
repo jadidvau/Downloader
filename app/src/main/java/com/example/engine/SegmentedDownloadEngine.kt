@@ -24,10 +24,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Request
@@ -38,10 +40,23 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+
+data class DownloadRequestHeaders(
+    val cookie: String? = null,
+    val userAgent: String? = null,
+    val referer: String? = null,
+    val contentDisposition: String? = null,
+    val mimeType: String? = null,
+    val contentLength: Long = -1L
+)
+
+data class BrowserRedirectEvent(
+    val url: String,
+    val reason: String
+)
 
 data class ProbeResult(
     val finalUrl: String,
@@ -50,8 +65,13 @@ data class ProbeResult(
     val contentLength: Long,
     val supportsRanges: Boolean,
     val etag: String?,
-    val lastModified: String?
+    val lastModified: String?,
+    val contentDisposition: String?,
+    val isHtmlPage: Boolean
 )
+
+class HtmlLandingPageException(val landingUrl: String) :
+    IOException("Webpage detected instead of a downloadable file")
 
 class SegmentedDownloadEngine(
     context: Context,
@@ -72,22 +92,41 @@ class SegmentedDownloadEngine(
     private val _activeDownloadCount = MutableStateFlow(0)
     val activeDownloadCount: StateFlow<Int> = _activeDownloadCount.asStateFlow()
 
+    // Emits when a pasted URL returns text/html so the UI opens it in Quantum Browser automatically
+    private val _browserRedirectEvents = MutableSharedFlow<BrowserRedirectEvent>(extraBufferCapacity = 8)
+    val browserRedirectEvents: SharedFlow<BrowserRedirectEvent> = _browserRedirectEvents.asSharedFlow()
+
     var onEngineStateChanged: ((activeCount: Int, totalThreads: Int, totalSpeedBps: Long) -> Unit)? = null
 
     fun isRunning(downloadId: Long): Boolean = activeJobs[downloadId]?.isActive == true
 
-    suspend fun enqueueDownload(url: String, customFileName: String? = null): Long {
+    suspend fun enqueueDownload(
+        url: String,
+        customFileName: String? = null,
+        headers: DownloadRequestHeaders = DownloadRequestHeaders()
+    ): Long {
         val trimmedUrl = url.trim()
         val initialName = customFileName?.takeIf { it.isNotBlank() }
-            ?: guessFileNameFromUrl(trimmedUrl)
-        val mime = guessMimeType(initialName)
+            ?: FormatUtils.extractSmartFileName(
+                url = trimmedUrl,
+                contentDisposition = headers.contentDisposition,
+                mimeType = headers.mimeType
+            )
+        val mime = headers.mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: guessMimeType(initialName)
+
         val entity = DownloadEntity(
             url = trimmedUrl,
             finalUrl = trimmedUrl,
             fileName = FormatUtils.sanitizeFileName(initialName),
             mimeType = mime,
+            totalBytes = headers.contentLength.takeIf { it > 0L } ?: -1L,
             status = DownloadStatus.QUEUED.name,
-            threadCount = preferences.settings.value.maxThreads
+            threadCount = preferences.settings.value.maxThreads,
+            cookieHeader = headers.cookie?.takeIf { it.isNotBlank() },
+            userAgentHeader = headers.userAgent?.takeIf { it.isNotBlank() },
+            refererHeader = headers.referer?.takeIf { it.isNotBlank() },
+            contentDispositionHeader = headers.contentDisposition?.takeIf { it.isNotBlank() }
         )
         val id = repository.insertDownload(entity)
         startOrResume(id)
@@ -104,6 +143,16 @@ class SegmentedDownloadEngine(
                 executeDownload(downloadId, threadCounter)
             } catch (_: CancellationException) {
                 // Status already set to PAUSED or CANCELLED by caller
+            } catch (html: HtmlLandingPageException) {
+                // Do NOT save a 17.5 KB HTML landing page as a completed file!
+                cleanupParts(downloadId)
+                repository.deleteDownload(downloadId)
+                _browserRedirectEvents.tryEmit(
+                    BrowserRedirectEvent(
+                        url = html.landingUrl,
+                        reason = "Webpage detected — opening in Quantum Browser so you can tap Download"
+                    )
+                )
             } catch (e: Exception) {
                 repository.updateStatus(
                     id = downloadId,
@@ -175,13 +224,28 @@ class SegmentedDownloadEngine(
             return
         }
 
+        val headers = DownloadRequestHeaders(
+            cookie = entity.cookieHeader,
+            userAgent = entity.userAgentHeader,
+            referer = entity.refererHeader,
+            contentDisposition = entity.contentDispositionHeader,
+            mimeType = entity.mimeType,
+            contentLength = entity.totalBytes
+        )
+
         val existingSegments = repository.getSegments(downloadId)
         val hasResumableState = existingSegments.isNotEmpty() && entity.totalBytes > 0L
 
         // Probe server if new download or missing metadata
         val targetEntity = if (!hasResumableState) {
             repository.updateStatus(downloadId, DownloadStatus.PROBING)
-            val probe = probeUrl(entity.url)
+            val probe = probeUrl(entity.url, headers)
+
+            // Guard against HTML landing pages (e.g., 17.5 KB webpage instead of the real file)
+            if (probe.isHtmlPage) {
+                throw HtmlLandingPageException(probe.finalUrl)
+            }
+
             val updated = entity.copy(
                 finalUrl = probe.finalUrl,
                 fileName = FormatUtils.sanitizeFileName(probe.fileName),
@@ -190,6 +254,7 @@ class SegmentedDownloadEngine(
                 supportsRanges = probe.supportsRanges,
                 etag = probe.etag,
                 lastModified = probe.lastModified,
+                contentDispositionHeader = probe.contentDisposition ?: entity.contentDispositionHeader,
                 status = DownloadStatus.DOWNLOADING.name,
                 errorMessage = null,
                 updatedAt = System.currentTimeMillis()
@@ -285,6 +350,7 @@ class SegmentedDownloadEngine(
                         downloadSegment(
                             downloadId = downloadId,
                             url = entity.finalUrl,
+                            headers = headers,
                             segment = segment,
                             supportsRanges = entity.supportsRanges && entity.totalBytes > 0L,
                             threadCounter = threadCounter,
@@ -351,6 +417,7 @@ class SegmentedDownloadEngine(
     private suspend fun downloadSegment(
         downloadId: Long,
         url: String,
+        headers: DownloadRequestHeaders,
         segment: SegmentEntity,
         supportsRanges: Boolean,
         threadCounter: AtomicInteger,
@@ -389,8 +456,8 @@ class SegmentedDownloadEngine(
                 try {
                     val reqBuilder = Request.Builder()
                         .url(url)
-                        .header("User-Agent", "QuantumDownloader/${com.example.BuildConfig.VERSION_NAME}")
                         .header("Accept-Encoding", "identity")
+                        .applyCapturedHeaders(headers)
 
                     if (supportsRanges && segment.endByte >= segment.startByte) {
                         val rangeStart = segment.startByte + downloaded
@@ -400,6 +467,10 @@ class SegmentedDownloadEngine(
                     bound.client.newCall(reqBuilder.build()).execute().use { response ->
                         if (!response.isSuccessful && response.code != 206) {
                             throw IOException("HTTP ${response.code} on segment ${segment.segmentIndex}")
+                        }
+                        // Secondary HTML guard in case a CDN redirects a chunk request to an HTML page
+                        if (isHtmlResponse(response) && segment.segmentIndex == 0 && downloaded == 0L) {
+                            throw HtmlLandingPageException(response.request.url.toString())
                         }
                         // If server ignored Range header and sent 200 OK for a resumed segment, reset file
                         val isPartial = response.code == 206
@@ -474,7 +545,6 @@ class SegmentedDownloadEngine(
                     )
                     return
                 } catch (ce: CancellationException) {
-                    // Persist exact offset on pause/cancel before propagating
                     repository.updateSegmentProgress(
                         downloadId = downloadId,
                         segmentIndex = segment.segmentIndex,
@@ -484,6 +554,8 @@ class SegmentedDownloadEngine(
                         speedBps = 0L
                     )
                     throw ce
+                } catch (html: HtmlLandingPageException) {
+                    throw html
                 } catch (e: Exception) {
                     lastError = e
                     lastFailedSource = bound.source
@@ -550,59 +622,75 @@ class SegmentedDownloadEngine(
         }
     }
 
-    private fun probeUrl(rawUrl: String): ProbeResult {
+    private fun probeUrl(rawUrl: String, headers: DownloadRequestHeaders): ProbeResult {
         val client = networkManager.getProbeClient().client
 
-        // Try HEAD first
+        // Try HEAD first with all captured browser headers
         val headResult = runCatching {
             val headReq = Request.Builder()
                 .url(rawUrl)
                 .head()
-                .header("User-Agent", "QuantumDownloader/${com.example.BuildConfig.VERSION_NAME}")
+                .applyCapturedHeaders(headers)
                 .build()
             client.newCall(headReq).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    parseProbeResponse(resp, isRangeGet = false)
+                    parseProbeResponse(resp, isRangeGet = false, fallbackHeaders = headers)
                 } else {
                     null
                 }
             }
         }.getOrNull()
 
+        if (headResult != null && headResult.isHtmlPage) {
+            return headResult
+        }
         if (headResult != null && headResult.contentLength > 0L && headResult.supportsRanges) {
             return headResult
         }
 
-        // Fallback: GET with Range: bytes=0-0 (works on CDNs that block HEAD or hide Accept-Ranges)
+        // Fallback: GET with Range: bytes=0-0 (works on CDNs / R2 signed links that block HEAD)
         val rangeReq = Request.Builder()
             .url(headResult?.finalUrl ?: rawUrl)
             .get()
-            .header("User-Agent", "QuantumDownloader/${com.example.BuildConfig.VERSION_NAME}")
             .header("Range", "bytes=0-0")
             .header("Accept-Encoding", "identity")
+            .applyCapturedHeaders(headers)
             .build()
 
         return client.newCall(rangeReq).execute().use { resp ->
             if (!resp.isSuccessful && resp.code != 206) {
                 throw IOException("Server returned HTTP ${resp.code}")
             }
-            parseProbeResponse(resp, isRangeGet = true)
+            parseProbeResponse(resp, isRangeGet = true, fallbackHeaders = headers)
         }
     }
 
-    private fun parseProbeResponse(response: Response, isRangeGet: Boolean): ProbeResult {
+    private fun parseProbeResponse(
+        response: Response,
+        isRangeGet: Boolean,
+        fallbackHeaders: DownloadRequestHeaders
+    ): ProbeResult {
         val finalUrl = response.request.url.toString()
         val acceptRanges = response.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
         val contentRange = response.header("Content-Range")
         val contentLength = if (contentRange != null && contentRange.contains('/')) {
             contentRange.substringAfter('/').trim().toLongOrNull() ?: -1L
         } else {
-            response.header("Content-Length")?.toLongOrNull() ?: -1L
+            response.header("Content-Length")?.toLongOrNull() ?: fallbackHeaders.contentLength
         }
         val supportsRanges = acceptRanges || response.code == 206 || (isRangeGet && contentRange != null)
-        val rawMime = response.header("Content-Type")?.substringBefore(';')?.trim()
-        val fileName = extractFileName(response.header("Content-Disposition"), finalUrl, rawMime)
+        val rawMime = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+        val contentDisposition = response.header("Content-Disposition") ?: fallbackHeaders.contentDisposition
+        val isHtmlPage = isHtmlResponse(response) &&
+            contentDisposition?.contains("attachment", ignoreCase = true) != true
+
+        val fileName = FormatUtils.extractSmartFileName(
+            url = finalUrl,
+            contentDisposition = contentDisposition,
+            mimeType = rawMime ?: fallbackHeaders.mimeType
+        )
         val mime = rawMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: fallbackHeaders.mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: guessMimeType(fileName)
 
         return ProbeResult(
@@ -612,8 +700,24 @@ class SegmentedDownloadEngine(
             contentLength = contentLength,
             supportsRanges = supportsRanges,
             etag = response.header("ETag"),
-            lastModified = response.header("Last-Modified")
+            lastModified = response.header("Last-Modified"),
+            contentDisposition = contentDisposition,
+            isHtmlPage = isHtmlPage
         )
+    }
+
+    private fun isHtmlResponse(response: Response): Boolean {
+        val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+        return contentType == "text/html" || contentType == "application/xhtml+xml"
+    }
+
+    private fun Request.Builder.applyCapturedHeaders(headers: DownloadRequestHeaders): Request.Builder {
+        val ua = headers.userAgent?.takeIf { it.isNotBlank() }
+            ?: "QuantumDownloader/${com.example.BuildConfig.VERSION_NAME}"
+        header("User-Agent", ua)
+        headers.cookie?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
+        headers.referer?.takeIf { it.isNotBlank() }?.let { header("Referer", it) }
+        return this
     }
 
     private fun mergeSegmentsToDownloads(
@@ -700,36 +804,6 @@ class SegmentedDownloadEngine(
             counter++
         }
         return candidate
-    }
-
-    private fun extractFileName(contentDisposition: String?, finalUrl: String, mimeType: String?): String {
-        if (!contentDisposition.isNullOrBlank()) {
-            val utf8Match = Regex("filename\\*\\s*=\\s*UTF-8''([^;]+)", RegexOption.IGNORE_CASE)
-                .find(contentDisposition)
-            if (utf8Match != null) {
-                val decoded = runCatching { URLDecoder.decode(utf8Match.groupValues[1], "UTF-8") }.getOrNull()
-                if (!decoded.isNullOrBlank()) return decoded
-            }
-            val plainMatch = Regex("filename\\s*=\\s*\"?([^\";]+)\"?", RegexOption.IGNORE_CASE)
-                .find(contentDisposition)
-            if (plainMatch != null) {
-                val candidate = plainMatch.groupValues[1].trim()
-                if (candidate.isNotBlank()) return candidate
-            }
-        }
-
-        val urlName = guessFileNameFromUrl(finalUrl)
-        if (urlName.contains('.')) return urlName
-        val ext = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
-        return if (!ext.isNullOrBlank()) "$urlName.$ext" else urlName
-    }
-
-    private fun guessFileNameFromUrl(url: String): String {
-        val path = url.substringBefore('?').substringBefore('#').trimEnd('/')
-        val segment = path.substringAfterLast('/')
-        val decoded = runCatching { URLDecoder.decode(segment, "UTF-8") }.getOrDefault(segment)
-        return decoded.takeIf { it.isNotBlank() && !it.startsWith("http") }
-            ?: "quantum_file_${System.currentTimeMillis()}"
     }
 
     private fun guessMimeType(fileName: String): String {
