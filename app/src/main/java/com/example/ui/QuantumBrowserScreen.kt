@@ -1,11 +1,14 @@
 package com.example.ui
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -487,6 +491,39 @@ fun QuantumBrowserScreen(
                         .weight(1f)
                         .testTag("browser_address_bar")
                 )
+
+                IconButton(
+                    onClick = {
+                        val target = currentUrl.trim()
+                        if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { context.startActivity(intent) }
+                                .onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        "No external browser found",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Open a webpage first",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.testTag("browser_open_external_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInBrowser,
+                        contentDescription = stringResource(R.string.cd_open_in_external_browser),
+                        tint = NeonCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -494,8 +531,7 @@ fun QuantumBrowserScreen(
             // Navigation Controls + Ad & Redirect Shield + Interceptor Status + Grab Video
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
@@ -548,11 +584,13 @@ fun QuantumBrowserScreen(
                     }
                 }
 
+                Spacer(modifier = Modifier.width(4.dp))
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
                     modifier = Modifier
-                        .weight(1f, fill = false)
+                        .weight(1f)
                         .horizontalScroll(rememberScrollState())
                 ) {
                     if (VideoResolver.isSupportedVideoPlatform(currentUrl)) {
@@ -564,22 +602,22 @@ fun QuantumBrowserScreen(
                                 .background(ElectricViolet.copy(alpha = 0.24f))
                                 .border(1.dp, ElectricVioletSoft.copy(alpha = 0.7f), RoundedCornerShape(50))
                                 .clickable { onGrabVideo(currentUrl) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                                 .testTag("browser_grab_video_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.HighQuality,
                                 contentDescription = stringResource(R.string.cd_grab_video),
                                 tint = ElectricVioletSoft,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(12.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = "GRAB VIDEO",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 9.5.sp
+                                    fontSize = 9.sp
                                 ),
                                 color = QuantumTextPrimary,
                                 maxLines = 1
@@ -606,23 +644,25 @@ fun QuantumBrowserScreen(
                             .clickable {
                                 val next = !adShieldEnabled
                                 adShieldEnabled = next
+                                // Dynamically toggle multi-window so Shield OFF supports native _blank & POST forms
+                                webViewRef?.settings?.setSupportMultipleWindows(next)
                                 if (!next) blockedNotice = null
                                 Toast.makeText(
                                     context,
-                                    if (next) "Ad & Redirect Shield ON" else "Ad & Redirect Shield OFF",
+                                    if (next) "Ad & Redirect Shield ON" else "Shield OFF — native redirects enabled",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                             .testTag("browser_ad_shield_toggle")
                     ) {
                         Icon(
                             imageVector = if (adShieldEnabled) Icons.Rounded.GppGood else Icons.Rounded.GppBad,
                             contentDescription = stringResource(R.string.cd_toggle_ad_shield),
                             tint = shieldAccent,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(12.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
                             text = if (adShieldEnabled) {
                                 if (blockedCount > 0) "SHIELD $blockedCount" else "SHIELD ON"
@@ -632,7 +672,7 @@ fun QuantumBrowserScreen(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 9.5.sp
+                                fontSize = 9.sp
                             ),
                             color = shieldAccent,
                             maxLines = 1
@@ -646,21 +686,21 @@ fun QuantumBrowserScreen(
                             .clip(RoundedCornerShape(50))
                             .background(NeonEmerald.copy(alpha = 0.12f))
                             .border(1.dp, NeonEmerald.copy(alpha = 0.4f), RoundedCornerShape(50))
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Shield,
                             contentDescription = null,
                             tint = NeonEmerald,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(12.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = if (adShieldEnabled) "INTERCEPTOR" else "INTERCEPTOR ON",
+                            text = "INTERCEPTOR",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 9.5.sp
+                                fontSize = 9.sp
                             ),
                             color = NeonEmerald,
                             maxLines = 1
@@ -670,9 +710,9 @@ fun QuantumBrowserScreen(
             }
         }
 
-        // Loading Progress Bar
+        // Always show thin neon loading progress bar whenever loadProgress is between 1 and 99
         AnimatedVisibility(
-            visible = isLoading && loadProgress in 1..99,
+            visible = loadProgress in 1..99,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -684,6 +724,7 @@ fun QuantumBrowserScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
+                    .testTag("browser_loading_bar")
             )
         }
 
@@ -698,29 +739,36 @@ fun QuantumBrowserScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("quantum_browser_webview"),
+                update = { wv ->
+                    // Keep multi-window inspection tied to Shield state so Shield OFF preserves native _blank & POST forms
+                    wv.settings.setSupportMultipleWindows(adShieldEnabled)
+                },
                 factory = { ctx ->
                     WebView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        setBackgroundColor(android.graphics.Color.parseColor("#0B0E14"))
+                        // White background ensures transparent/loading pages never look like a blank dark void
+                        setBackgroundColor(android.graphics.Color.WHITE)
 
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
+                            @Suppress("DEPRECATION")
+                            databaseEnabled = true
                             loadsImagesAutomatically = true
                             useWideViewPort = true
                             loadWithOverviewMode = true
                             builtInZoomControls = true
                             displayZoomControls = false
                             setSupportZoom(true)
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             mediaPlaybackRequiresUserGesture = false
                             cacheMode = WebSettings.LOAD_DEFAULT
-                            // Enable multiple windows so onCreateWindow intercepts & blocks ad pop-ups
-                            javaScriptCanOpenWindowsAutomatically = false
-                            setSupportMultipleWindows(true)
+                            javaScriptCanOpenWindowsAutomatically = true
+                            // ON when Shield is enabled (inspect pop-ups); OFF lets native _blank & POST forms navigate
+                            setSupportMultipleWindows(latestAdShieldEnabled)
                             // Strip "; wv" & WebView markers so sites treat us like standard Chrome
                             userAgentString = buildCleanChromeUserAgent(userAgentString)
                         }
@@ -778,13 +826,23 @@ fun QuantumBrowserScreen(
                             ) {
                                 super.onPageStarted(view, url, favicon)
                                 isLoading = true
+                                pageError = null
                                 if (!url.isNullOrBlank() && url != "about:blank") {
-                                    pageError = null
                                     currentUrl = url
                                     if (!isEditingAddress) addressInput = url
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+                            }
+
+                            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                super.onPageCommitVisible(view, url)
+                                // Ensure previous error overlays never obscure newly committed page content
+                                pageError = null
+                                if (!url.isNullOrBlank() && url != "about:blank") {
+                                    currentUrl = url
+                                    if (!isEditingAddress) addressInput = url
+                                }
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
@@ -823,6 +881,36 @@ fun QuantumBrowserScreen(
                                     message = friendlyErrorMessage(errorCode)
                                 )
                             }
+
+                            override fun onReceivedSslError(
+                                view: WebView?,
+                                handler: SslErrorHandler?,
+                                error: SslError?
+                            ) {
+                                // Always keep safe default SSL verification (cancel unsafe connections)
+                                handler?.cancel()
+                                val failingUrl = error?.url.orEmpty()
+                                val activeMainUrl = view?.url ?: latestCurrentUrl
+                                val isMainFrameSslError = failingUrl.isBlank() ||
+                                    activeMainUrl.isBlank() ||
+                                    failingUrl.startsWith(activeMainUrl.substringBefore('?'), ignoreCase = true)
+                                if (isMainFrameSslError) {
+                                    val codeLabel = when (error?.primaryError) {
+                                        SslError.SSL_EXPIRED -> "ERR_CERT_DATE_INVALID"
+                                        SslError.SSL_IDMISMATCH -> "ERR_CERT_COMMON_NAME_INVALID"
+                                        SslError.SSL_NOTYETVALID -> "ERR_CERT_NOT_YET_VALID"
+                                        SslError.SSL_UNTRUSTED -> "ERR_CERT_AUTHORITY_INVALID"
+                                        else -> "ERR_SSL_PROTOCOL_ERROR"
+                                    }
+                                    isLoading = false
+                                    loadProgress = 0
+                                    pageError = BrowserErrorState(
+                                        failedUrl = failingUrl.ifBlank { activeMainUrl },
+                                        errorCode = codeLabel,
+                                        message = friendlyErrorMessage(codeLabel)
+                                    )
+                                }
+                            }
                         }
 
                         webChromeClient = object : WebChromeClient() {
@@ -859,11 +947,17 @@ fun QuantumBrowserScreen(
 
                                 val tempWebView = WebView(latestContext)
 
-                                fun safeDestroyTemp() {
+                                fun safeDestroyTemp(delayMs: Long = 0L) {
                                     if (destroyed.compareAndSet(false, true)) {
                                         tempWebView.stopLoading()
-                                        tempWebView.post {
-                                            runCatching { tempWebView.destroy() }
+                                        if (delayMs > 0L) {
+                                            tempWebView.postDelayed({
+                                                runCatching { tempWebView.destroy() }
+                                            }, delayMs)
+                                        } else {
+                                            tempWebView.post {
+                                                runCatching { tempWebView.destroy() }
+                                            }
                                         }
                                     }
                                 }
@@ -921,12 +1015,18 @@ fun QuantumBrowserScreen(
                                         return
                                     }
 
-                                    // Legitimate navigation or multi-step download page -> load directly in main WebView
+                                    // Legitimate navigation or multi-step download page -> pass Referer & load in main WebView
                                     pageError = null
                                     currentUrl = rawUrl
                                     if (!isEditingAddress) addressInput = rawUrl
-                                    mainWebView.loadUrl(rawUrl)
-                                    safeDestroyTemp()
+                                    val navHeaders = if (refererUrl.isNotBlank()) {
+                                        mapOf("Referer" to refererUrl)
+                                    } else {
+                                        emptyMap()
+                                    }
+                                    mainWebView.loadUrl(rawUrl, navHeaders)
+                                    // Delay teardown slightly so main WebView starts loading cleanly first
+                                    safeDestroyTemp(delayMs = 450L)
                                 }
 
                                 tempWebView.apply {

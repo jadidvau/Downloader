@@ -39,4 +39,5 @@
     <string name="cd_toggle_ad_shield">Toggle ad and redirect shield</string>
     <string name="cd_dismiss_blocked_redirect">Dismiss blocked redirect notice</string>
     <string name="cd_allow_redirect">Allow blocked redirect</string>
+    <string name="cd_open_in_external_browser">Open current page in external browser</string>
 </resources>
