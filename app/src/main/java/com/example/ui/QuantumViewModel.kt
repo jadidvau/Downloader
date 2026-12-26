@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.QuantumApp
 import com.example.data.DownloadEntity
+import com.example.data.DownloadMode
 import com.example.data.DownloadStatus
 import com.example.data.FormatUtils
 import com.example.data.QuantumSettings
@@ -203,6 +204,16 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
 
     fun setMaxThreads(threads: Int) {
         preferences.setMaxThreads(threads)
+    }
+
+    fun setDownloadMode(mode: DownloadMode) {
+        preferences.setDownloadMode(mode)
+        downloadEngine.onDownloadModeChanged(mode)
+        val message = when (mode) {
+            DownloadMode.TURBO_PARALLEL -> "Turbo Parallel enabled — all downloads run simultaneously"
+            DownloadMode.FOCUS_QUEUE -> "Focus Queue enabled — 100% bandwidth on 1 file at a time"
+        }
+        _events.tryEmit(message)
     }
 
     fun setAutoCheckUpdates(enabled: Boolean) {

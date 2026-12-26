@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Filter1
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
+import com.example.data.DownloadMode
 import com.example.data.QuantumPreferences
 import com.example.data.QuantumSettings
 import com.example.ui.theme.ElectricViolet
@@ -73,6 +75,7 @@ fun QuantumSettingsSheet(
     onWifiToggle: (Boolean) -> Unit,
     onMobileToggle: (Boolean) -> Unit,
     onMaxThreadsChange: (Int) -> Unit,
+    onDownloadModeChange: (DownloadMode) -> Unit,
     onAutoCheckToggle: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenDeveloperInfo: () -> Unit,
@@ -177,6 +180,56 @@ fun QuantumSettingsSheet(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+
+            // Download Mode Selector (Turbo Parallel vs Focus Queue)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(QuantumObsidian)
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
+                    .padding(14.dp)
+            ) {
+                Column {
+                    Text(
+                        text = "DOWNLOAD MODE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.sp
+                        ),
+                        color = QuantumTextMuted
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DownloadModeOption(
+                            icon = Icons.Rounded.Bolt,
+                            title = "Turbo Parallel",
+                            subtitle = "All active at once",
+                            accent = ElectricVioletSoft,
+                            selected = settings.downloadMode == DownloadMode.TURBO_PARALLEL,
+                            onClick = { onDownloadModeChange(DownloadMode.TURBO_PARALLEL) },
+                            testTag = "settings_mode_turbo",
+                            modifier = Modifier.weight(1f)
+                        )
+                        DownloadModeOption(
+                            icon = Icons.Rounded.Filter1,
+                            title = "Focus Queue",
+                            subtitle = "100% on 1 file",
+                            accent = NeonEmerald,
+                            selected = settings.downloadMode == DownloadMode.FOCUS_QUEUE,
+                            onClick = { onDownloadModeChange(DownloadMode.FOCUS_QUEUE) },
+                            testTag = "settings_mode_focus",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             SettingsSwitchRow(
                 icon = Icons.Rounded.Wifi,
@@ -333,6 +386,53 @@ fun QuantumSettingsSheet(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun DownloadModeOption(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(if (selected) accent.copy(alpha = 0.14f) else QuantumSurface)
+            .border(
+                width = 1.dp,
+                color = if (selected) accent.copy(alpha = 0.65f) else QuantumBorder,
+                shape = RoundedCornerShape(13.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) accent else QuantumTextMuted,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.sp),
+            color = if (selected) QuantumTextPrimary else QuantumTextSecondary,
+            maxLines = 1
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            color = if (selected) accent else QuantumTextMuted,
+            maxLines = 1
+        )
     }
 }
 

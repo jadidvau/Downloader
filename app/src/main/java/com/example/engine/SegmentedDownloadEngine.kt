@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import com.example.data.DownloadEntity
+import com.example.data.DownloadMode
 import com.example.data.DownloadRepository
 import com.example.data.DownloadStatus
 import com.example.data.FormatUtils
@@ -41,6 +42,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -70,6 +72,14 @@ data class ProbeResult(
     val isHtmlPage: Boolean
 )
 
+private data class SegmentProgressSnapshot(
+    val segmentIndex: Int,
+    val downloadedBytes: Long,
+    val network: NetworkSource,
+    val isComplete: Boolean,
+    val speedBytesPerSec: Long
+)
+
 class HtmlLandingPageException(val landingUrl: String) :
     IOException("Webpage detected instead of a downloadable file")
 
@@ -83,14 +93,19 @@ class SegmentedDownloadEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val partsRootDir = File(appContext.filesDir, "quantum_parts").apply { mkdirs() }
 
+    private val queueLock = Any()
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val activeThreadCounters = ConcurrentHashMap<Long, AtomicInteger>()
+    private val focusPendingQueue = ConcurrentLinkedQueue<Long>()
 
     private val _totalActiveThreads = MutableStateFlow(0)
     val totalActiveThreads: StateFlow<Int> = _totalActiveThreads.asStateFlow()
 
     private val _activeDownloadCount = MutableStateFlow(0)
     val activeDownloadCount: StateFlow<Int> = _activeDownloadCount.asStateFlow()
+
+    private val _queuedDownloadCount = MutableStateFlow(0)
+    val queuedDownloadCount: StateFlow<Int> = _queuedDownloadCount.asStateFlow()
 
     // Emits when a pasted URL returns text/html so the UI opens it in Quantum Browser automatically
     private val _browserRedirectEvents = MutableSharedFlow<BrowserRedirectEvent>(extraBufferCapacity = 8)
@@ -133,7 +148,92 @@ class SegmentedDownloadEngine(
         return id
     }
 
+    /**
+     * Dynamically applies DownloadMode switches while downloads are active or queued.
+     * - TURBO_PARALLEL: starts all queued downloads immediately so they share full unlocked bandwidth.
+     * - FOCUS_QUEUE: keeps strictly 1 active download running and queues extras to run automatically next.
+     */
+    fun onDownloadModeChanged(newMode: DownloadMode) {
+        when (newMode) {
+            DownloadMode.TURBO_PARALLEL -> {
+                val toStart = mutableListOf<Long>()
+                synchronized(queueLock) {
+                    while (focusPendingQueue.isNotEmpty()) {
+                        focusPendingQueue.poll()?.let(toStart::add)
+                    }
+                }
+                toStart.forEach { startJobInternal(it) }
+                scope.launch {
+                    val waiting = repository.getActiveDownloads()
+                        .filter { it.downloadStatus == DownloadStatus.QUEUED && !isRunning(it.id) }
+                    waiting.forEach { startJobInternal(it.id) }
+                    updateCounters()
+                }
+            }
+            DownloadMode.FOCUS_QUEUE -> {
+                val extraToRequeue = mutableListOf<Long>()
+                synchronized(queueLock) {
+                    val runningIds = activeJobs.entries
+                        .filter { it.value.isActive }
+                        .map { it.key }
+                        .sorted()
+                    if (runningIds.size > 1) {
+                        val extras = runningIds.drop(1)
+                        extras.forEach { id ->
+                            activeJobs.remove(id)?.cancel()
+                            if (!focusPendingQueue.contains(id)) {
+                                focusPendingQueue.offer(id)
+                            }
+                            extraToRequeue.add(id)
+                        }
+                    }
+                }
+                if (extraToRequeue.isNotEmpty()) {
+                    scope.launch {
+                        extraToRequeue.forEach { id ->
+                            val current = repository.getDownload(id)
+                            if (current != null && current.downloadStatus != DownloadStatus.COMPLETED) {
+                                repository.updateStatus(id, DownloadStatus.QUEUED)
+                            }
+                        }
+                        updateCounters()
+                    }
+                } else {
+                    updateCounters()
+                }
+            }
+        }
+    }
+
     fun startOrResume(downloadId: Long) {
+        val mode = preferences.settings.value.downloadMode
+        var shouldMarkQueued = false
+
+        synchronized(queueLock) {
+            if (activeJobs[downloadId]?.isActive == true) return
+
+            if (mode == DownloadMode.FOCUS_QUEUE && activeJobs.values.any { it.isActive }) {
+                if (!focusPendingQueue.contains(downloadId)) {
+                    focusPendingQueue.offer(downloadId)
+                }
+                shouldMarkQueued = true
+            } else {
+                focusPendingQueue.remove(downloadId)
+                startJobInternal(downloadId)
+            }
+        }
+
+        if (shouldMarkQueued) {
+            scope.launch {
+                repository.updateStatus(downloadId, DownloadStatus.QUEUED)
+                updateCounters()
+            }
+        } else {
+            updateCounters()
+        }
+    }
+
+    private fun startJobInternal(downloadId: Long) {
         if (activeJobs[downloadId]?.isActive == true) return
         val job = scope.launch {
             val threadCounter = AtomicInteger(0)
@@ -142,9 +242,9 @@ class SegmentedDownloadEngine(
             try {
                 executeDownload(downloadId, threadCounter)
             } catch (_: CancellationException) {
-                // Status already set to PAUSED or CANCELLED by caller
+                // Caller updated status to PAUSED, CANCELLED, or QUEUED
             } catch (html: HtmlLandingPageException) {
-                // Do NOT save a 17.5 KB HTML landing page as a completed file!
+                // Do NOT save an HTML landing page as a completed file!
                 cleanupParts(downloadId)
                 repository.deleteDownload(downloadId)
                 _browserRedirectEvents.tryEmit(
@@ -163,53 +263,112 @@ class SegmentedDownloadEngine(
                 activeJobs.remove(downloadId)
                 activeThreadCounters.remove(downloadId)
                 updateCounters()
+                dispatchNextQueuedIfNeeded()
             }
         }
         activeJobs[downloadId] = job
         updateCounters()
     }
 
+    private fun dispatchNextQueuedIfNeeded() {
+        val mode = preferences.settings.value.downloadMode
+        if (mode != DownloadMode.FOCUS_QUEUE) return
+
+        val nextId = synchronized(queueLock) {
+            if (activeJobs.values.any { it.isActive }) {
+                null
+            } else {
+                focusPendingQueue.poll()
+            }
+        }
+        if (nextId != null) {
+            startJobInternal(nextId)
+            return
+        }
+
+        // Also promote any QUEUED record left in Room (e.g. after app restart)
+        scope.launch {
+            val alreadyRunning = synchronized(queueLock) { activeJobs.values.any { it.isActive } }
+            if (alreadyRunning) return@launch
+            val nextDbQueued = repository.getActiveDownloads()
+                .filter { it.downloadStatus == DownloadStatus.QUEUED && !isRunning(it.id) }
+                .minByOrNull { it.createdAt }
+            if (nextDbQueued != null) {
+                startOrResume(nextDbQueued.id)
+            }
+        }
+    }
+
     fun pauseDownload(downloadId: Long) {
-        activeJobs.remove(downloadId)?.cancel()
+        synchronized(queueLock) {
+            focusPendingQueue.remove(downloadId)
+            activeJobs.remove(downloadId)?.cancel()
+        }
         scope.launch {
             val current = repository.getDownload(downloadId)
             if (current != null && current.downloadStatus.isActive) {
                 repository.updateStatus(downloadId, DownloadStatus.PAUSED)
             }
             updateCounters()
+            dispatchNextQueuedIfNeeded()
         }
     }
 
     fun pauseAll() {
-        val ids = activeJobs.keys().toList()
-        ids.forEach { pauseDownload(it) }
+        val ids = synchronized(queueLock) {
+            focusPendingQueue.clear()
+            activeJobs.keys().toList().also { list ->
+                list.forEach { activeJobs.remove(it)?.cancel() }
+            }
+        }
+        scope.launch {
+            ids.forEach { id ->
+                val current = repository.getDownload(id)
+                if (current != null && current.downloadStatus.isActive) {
+                    repository.updateStatus(id, DownloadStatus.PAUSED)
+                }
+            }
+            // Also pause any queued rows in Room
+            repository.getActiveDownloads()
+                .filter { it.downloadStatus == DownloadStatus.QUEUED }
+                .forEach { repository.updateStatus(it.id, DownloadStatus.PAUSED) }
+            updateCounters()
+        }
     }
 
     fun resumeAll() {
         scope.launch {
             val active = repository.getActiveDownloads()
-            active.forEach { startOrResume(it.id) }
+            active.sortedBy { it.createdAt }.forEach { startOrResume(it.id) }
         }
     }
 
     fun cancelDownload(downloadId: Long) {
-        activeJobs.remove(downloadId)?.cancel()
+        synchronized(queueLock) {
+            focusPendingQueue.remove(downloadId)
+            activeJobs.remove(downloadId)?.cancel()
+        }
         scope.launch {
             repository.updateStatus(downloadId, DownloadStatus.CANCELLED)
             cleanupParts(downloadId)
             repository.saveSegments(downloadId, emptyList())
             updateCounters()
+            dispatchNextQueuedIfNeeded()
         }
     }
 
     fun deleteDownload(downloadId: Long, removeTempFiles: Boolean = true) {
-        activeJobs.remove(downloadId)?.cancel()
+        synchronized(queueLock) {
+            focusPendingQueue.remove(downloadId)
+            activeJobs.remove(downloadId)?.cancel()
+        }
         scope.launch {
             if (removeTempFiles) {
                 cleanupParts(downloadId)
             }
             repository.deleteDownload(downloadId)
             updateCounters()
+            dispatchNextQueuedIfNeeded()
         }
     }
 
@@ -236,7 +395,6 @@ class SegmentedDownloadEngine(
         val existingSegments = repository.getSegments(downloadId)
         val hasResumableState = existingSegments.isNotEmpty() && entity.totalBytes > 0L
 
-        // Probe server if new download or missing metadata
         val targetEntity = if (!hasResumableState) {
             repository.updateStatus(downloadId, DownloadStatus.PROBING)
             val probe = probeUrl(entity.url, headers)
@@ -279,7 +437,6 @@ class SegmentedDownloadEngine(
         )
 
         val segments = if (hasResumableState) {
-            // Reconcile DB byte offsets against actual bytes on disk for crash-safe resume
             existingSegments.map { seg ->
                 val f = File(seg.tempFilePath)
                 val diskBytes = if (f.exists()) f.length() else 0L
@@ -301,7 +458,7 @@ class SegmentedDownloadEngine(
             }
         }
 
-        // Live progress counters for this download
+        // Lock-free in-memory progress counters eliminate SQLite write-lock contention across parallel threads
         val initialTotal = segments.sumOf { it.downloadedBytes }
         val totalDownloaded = AtomicLong(initialTotal)
         val wifiDownloaded = AtomicLong(entity.wifiBytes)
@@ -309,12 +466,13 @@ class SegmentedDownloadEngine(
         val totalWindow = AtomicLong(0L)
         val wifiWindow = AtomicLong(0L)
         val mobileWindow = AtomicLong(0L)
+        val dirtySegmentSnapshots = ConcurrentHashMap<Int, SegmentProgressSnapshot>()
 
-        // Reporter coroutine flushes live speed & progress to Room every 350ms
+        // Single batched Room reporter flushes download + dirty segment progress every 280ms
         val reporterJob = scope.launch {
             var lastNs = System.nanoTime()
             while (isActive) {
-                delay(350L)
+                delay(PROGRESS_FLUSH_INTERVAL_MS)
                 val nowNs = System.nanoTime()
                 val dtSec = ((nowNs - lastNs) / 1_000_000_000.0).coerceAtLeast(0.05)
                 lastNs = nowNs
@@ -323,6 +481,8 @@ class SegmentedDownloadEngine(
                 val wifiSpeedBps = (wifiWindow.getAndSet(0L) / dtSec).toLong()
                 val mobileSpeedBps = (mobileWindow.getAndSet(0L) / dtSec).toLong()
                 val activeCount = threadCounter.get()
+
+                flushSegmentSnapshots(downloadId, dirtySegmentSnapshots)
 
                 repository.updateProgress(
                     id = downloadId,
@@ -348,12 +508,14 @@ class SegmentedDownloadEngine(
                 val tasks = segments.filterNot { it.isComplete }.map { segment ->
                     async(Dispatchers.IO) {
                         downloadSegment(
-                            downloadId = downloadId,
                             url = entity.finalUrl,
                             headers = headers,
                             segment = segment,
                             supportsRanges = entity.supportsRanges && entity.totalBytes > 0L,
                             threadCounter = threadCounter,
+                            onSegmentStateUpdated = { snapshot ->
+                                dirtySegmentSnapshots[snapshot.segmentIndex] = snapshot
+                            },
                             onBytesRead = { source, bytes ->
                                 totalDownloaded.addAndGet(bytes)
                                 totalWindow.addAndGet(bytes)
@@ -385,6 +547,7 @@ class SegmentedDownloadEngine(
             }
         } finally {
             reporterJob.cancel()
+            flushSegmentSnapshots(downloadId, dirtySegmentSnapshots)
         }
 
         // Byte-length integrity verification before merging into Downloads/
@@ -414,13 +577,32 @@ class SegmentedDownloadEngine(
         updateCounters()
     }
 
-    private suspend fun downloadSegment(
+    private suspend fun flushSegmentSnapshots(
         downloadId: Long,
+        dirtySnapshots: ConcurrentHashMap<Int, SegmentProgressSnapshot>
+    ) {
+        if (dirtySnapshots.isEmpty()) return
+        val keys = dirtySnapshots.keys().toList()
+        for (key in keys) {
+            val snap = dirtySnapshots.remove(key) ?: continue
+            repository.updateSegmentProgress(
+                downloadId = downloadId,
+                segmentIndex = snap.segmentIndex,
+                downloadedBytes = snap.downloadedBytes,
+                network = snap.network,
+                isComplete = snap.isComplete,
+                speedBps = snap.speedBytesPerSec
+            )
+        }
+    }
+
+    private suspend fun downloadSegment(
         url: String,
         headers: DownloadRequestHeaders,
         segment: SegmentEntity,
         supportsRanges: Boolean,
         threadCounter: AtomicInteger,
+        onSegmentStateUpdated: (SegmentProgressSnapshot) -> Unit,
         onBytesRead: (NetworkSource, Long) -> Unit
     ) {
         val partFile = File(segment.tempFilePath)
@@ -429,13 +611,14 @@ class SegmentedDownloadEngine(
         var downloaded = if (partFile.exists()) partFile.length() else 0L
         val expectedLen = segment.totalLength
         if (expectedLen > 0L && downloaded >= expectedLen) {
-            repository.updateSegmentProgress(
-                downloadId = downloadId,
-                segmentIndex = segment.segmentIndex,
-                downloadedBytes = expectedLen,
-                network = segment.networkSource,
-                isComplete = true,
-                speedBps = 0L
+            onSegmentStateUpdated(
+                SegmentProgressSnapshot(
+                    segmentIndex = segment.segmentIndex,
+                    downloadedBytes = expectedLen,
+                    network = segment.networkSource,
+                    isComplete = true,
+                    speedBytesPerSec = 0L
+                )
             )
             return
         }
@@ -468,11 +651,9 @@ class SegmentedDownloadEngine(
                         if (!response.isSuccessful && response.code != 206) {
                             throw IOException("HTTP ${response.code} on segment ${segment.segmentIndex}")
                         }
-                        // Secondary HTML guard in case a CDN redirects a chunk request to an HTML page
                         if (isHtmlResponse(response) && segment.segmentIndex == 0 && downloaded == 0L) {
                             throw HtmlLandingPageException(response.request.url.toString())
                         }
-                        // If server ignored Range header and sent 200 OK for a resumed segment, reset file
                         val isPartial = response.code == 206
                         if (supportsRanges && downloaded > 0L && !isPartial) {
                             downloaded = 0L
@@ -480,13 +661,14 @@ class SegmentedDownloadEngine(
 
                         val body = response.body ?: throw IOException("Empty response body")
                         val append = supportsRanges && downloaded > 0L && isPartial
-                        val buffer = ByteArray(64 * 1024) // 64 KB uncapped high-throughput buffer
-                        var lastFlushTime = System.currentTimeMillis()
+                        // High-throughput 128 KB read/write buffers eliminate syscall stalls under parallel 1080p loads
+                        val buffer = ByteArray(IO_BUFFER_BYTES)
+                        var lastSnapshotMs = System.currentTimeMillis()
                         var segWindowBytes = 0L
                         var lastSpeedTimeNs = System.nanoTime()
 
-                        BufferedInputStream(body.byteStream(), 64 * 1024).use { input ->
-                            FileOutputStream(partFile, append).use { output ->
+                        BufferedInputStream(body.byteStream(), IO_BUFFER_BYTES).use { input ->
+                            BufferedOutputStream(FileOutputStream(partFile, append), IO_BUFFER_BYTES).use { output ->
                                 while (true) {
                                     if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
                                         throw CancellationException("Segment cancelled")
@@ -505,22 +687,24 @@ class SegmentedDownloadEngine(
                                     segWindowBytes += writeCount
                                     onBytesRead(bound.source, writeCount.toLong())
 
+                                    // Write snapshot lock-free into memory (batched to Room by reporterJob)
                                     val nowMs = System.currentTimeMillis()
-                                    if (nowMs - lastFlushTime >= 300L) {
+                                    if (nowMs - lastSnapshotMs >= PROGRESS_FLUSH_INTERVAL_MS) {
                                         val nowNs = System.nanoTime()
                                         val dtSec = ((nowNs - lastSpeedTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
                                         val segSpeed = (segWindowBytes / dtSec).toLong()
                                         segWindowBytes = 0L
                                         lastSpeedTimeNs = nowNs
-                                        lastFlushTime = nowMs
+                                        lastSnapshotMs = nowMs
 
-                                        repository.updateSegmentProgress(
-                                            downloadId = downloadId,
-                                            segmentIndex = segment.segmentIndex,
-                                            downloadedBytes = downloaded,
-                                            network = bound.source,
-                                            isComplete = false,
-                                            speedBps = segSpeed
+                                        onSegmentStateUpdated(
+                                            SegmentProgressSnapshot(
+                                                segmentIndex = segment.segmentIndex,
+                                                downloadedBytes = downloaded,
+                                                network = bound.source,
+                                                isComplete = false,
+                                                speedBytesPerSec = segSpeed
+                                            )
                                         )
                                     }
 
@@ -535,23 +719,25 @@ class SegmentedDownloadEngine(
                         throw IOException("Incomplete segment ${segment.segmentIndex}: $downloaded / $expectedLen")
                     }
 
-                    repository.updateSegmentProgress(
-                        downloadId = downloadId,
-                        segmentIndex = segment.segmentIndex,
-                        downloadedBytes = downloaded,
-                        network = bound.source,
-                        isComplete = true,
-                        speedBps = 0L
+                    onSegmentStateUpdated(
+                        SegmentProgressSnapshot(
+                            segmentIndex = segment.segmentIndex,
+                            downloadedBytes = downloaded,
+                            network = bound.source,
+                            isComplete = true,
+                            speedBytesPerSec = 0L
+                        )
                     )
                     return
                 } catch (ce: CancellationException) {
-                    repository.updateSegmentProgress(
-                        downloadId = downloadId,
-                        segmentIndex = segment.segmentIndex,
-                        downloadedBytes = partFile.takeIf { it.exists() }?.length() ?: downloaded,
-                        network = bound.source,
-                        isComplete = false,
-                        speedBps = 0L
+                    onSegmentStateUpdated(
+                        SegmentProgressSnapshot(
+                            segmentIndex = segment.segmentIndex,
+                            downloadedBytes = partFile.takeIf { it.exists() }?.length() ?: downloaded,
+                            network = bound.source,
+                            isComplete = false,
+                            speedBytesPerSec = 0L
+                        )
                     )
                     throw ce
                 } catch (html: HtmlLandingPageException) {
@@ -561,13 +747,14 @@ class SegmentedDownloadEngine(
                     lastFailedSource = bound.source
                     attempt++
                     downloaded = if (partFile.exists()) partFile.length() else 0L
-                    repository.updateSegmentProgress(
-                        downloadId = downloadId,
-                        segmentIndex = segment.segmentIndex,
-                        downloadedBytes = downloaded,
-                        network = bound.source,
-                        isComplete = false,
-                        speedBps = 0L
+                    onSegmentStateUpdated(
+                        SegmentProgressSnapshot(
+                            segmentIndex = segment.segmentIndex,
+                            downloadedBytes = downloaded,
+                            network = bound.source,
+                            isComplete = false,
+                            speedBytesPerSec = 0L
+                        )
                     )
                     if (attempt < maxAttempts) {
                         delay(350L * attempt)
@@ -625,7 +812,6 @@ class SegmentedDownloadEngine(
     private fun probeUrl(rawUrl: String, headers: DownloadRequestHeaders): ProbeResult {
         val client = networkManager.getProbeClient().client
 
-        // Try HEAD first with all captured browser headers
         val headResult = runCatching {
             val headReq = Request.Builder()
                 .url(rawUrl)
@@ -648,7 +834,6 @@ class SegmentedDownloadEngine(
             return headResult
         }
 
-        // Fallback: GET with Range: bytes=0-0 (works on CDNs / R2 signed links that block HEAD)
         val rangeReq = Request.Builder()
             .url(headResult?.finalUrl ?: rawUrl)
             .get()
@@ -824,10 +1009,13 @@ class SegmentedDownloadEngine(
         val activeCount = activeJobs.count { it.value.isActive }
         _totalActiveThreads.value = totalThreads
         _activeDownloadCount.value = activeCount
+        _queuedDownloadCount.value = focusPendingQueue.size
     }
 
     companion object {
-        private const val MIN_MULTITHREAD_BYTES = 512L * 1024L // 512 KB
-        private const val MIN_SEGMENT_BYTES = 256L * 1024L    // 256 KB
+        private const val IO_BUFFER_BYTES = 128 * 1024          // 128 KB read/write buffer
+        private const val PROGRESS_FLUSH_INTERVAL_MS = 280L     // Batched Room flush interval
+        private const val MIN_MULTITHREAD_BYTES = 512L * 1024L  // 512 KB
+        private const val MIN_SEGMENT_BYTES = 256L * 1024L      // 256 KB
     }
 }

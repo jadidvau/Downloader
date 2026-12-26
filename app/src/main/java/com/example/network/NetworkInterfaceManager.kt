@@ -22,7 +22,11 @@ import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import java.net.InetAddress
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 data class BoundClient(
@@ -72,11 +76,16 @@ class NetworkInterfaceManager(context: Context) {
     @Volatile
     private var mobileClient: OkHttpClient? = null
 
-    private val sharedConnectionPool = ConnectionPool(64, 5, TimeUnit.MINUTES)
+    // High-throughput shared pool (64 keep-alive sockets, 5m TTL) prevents TLS/TCP handshake churn
+    private val sharedConnectionPool = ConnectionPool(
+        MAX_IDLE_CONNECTIONS,
+        KEEP_ALIVE_MINUTES,
+        TimeUnit.MINUTES
+    )
 
-    val defaultClient: OkHttpClient = buildBaseClient().build()
+    val defaultClient: OkHttpClient = buildBaseClient("default").build()
 
-    // Live byte counters sampled every 350ms for smooth, jitter-free gauge telemetry
+    // Lock-free byte counters sampled every 280ms across ALL active downloads
     private val wifiWindowBytes = AtomicLong(0L)
     private val mobileWindowBytes = AtomicLong(0L)
     private val defaultWindowBytes = AtomicLong(0L)
@@ -175,7 +184,6 @@ class NetworkInterfaceManager(context: Context) {
 
         return when {
             wClient != null && mClient != null -> {
-                // Distribute ~65% Wi-Fi / ~35% Mobile by default, or balance dynamically by active link speed
                 val wifiSpeed = state.wifiSpeedBytesPerSec
                 val mobileSpeed = state.mobileSpeedBytesPerSec
                 val totalSpeed = wifiSpeed + mobileSpeed
@@ -271,7 +279,7 @@ class NetworkInterfaceManager(context: Context) {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 wifiNetwork = network
-                wifiClient = buildNetworkBoundClient(network)
+                wifiClient = buildNetworkBoundClient(network, "wifi")
                 _telemetry.update { it.copy(wifiAvailable = true) }
             }
 
@@ -307,7 +315,7 @@ class NetworkInterfaceManager(context: Context) {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 mobileNetwork = network
-                mobileClient = buildNetworkBoundClient(network)
+                mobileClient = buildNetworkBoundClient(network, "mobile")
                 _telemetry.update { it.copy(mobileAvailable = true) }
             }
 
@@ -334,7 +342,7 @@ class NetworkInterfaceManager(context: Context) {
         runCatching { connectivityManager.requestNetwork(request, callback) }
     }
 
-    private fun buildNetworkBoundClient(network: Network): OkHttpClient {
+    private fun buildNetworkBoundClient(network: Network, label: String): OkHttpClient {
         val boundDns = object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
                 return try {
@@ -344,16 +352,30 @@ class NetworkInterfaceManager(context: Context) {
                 }
             }
         }
-        return buildBaseClient()
+        return buildBaseClient(label)
             .socketFactory(network.socketFactory)
             .dns(boundDns)
             .build()
     }
 
-    private fun buildBaseClient(): OkHttpClient.Builder {
-        val dispatcher = Dispatcher().apply {
-            maxRequests = 128
-            maxRequestsPerHost = 64
+    private fun buildBaseClient(label: String): OkHttpClient.Builder {
+        val threadIdx = AtomicInteger(1)
+        val executor = ThreadPoolExecutor(
+            0,
+            MAX_REQUESTS,
+            60L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            ThreadFactory { runnable ->
+                Thread(runnable, "QuantumHttp-$label-${threadIdx.getAndIncrement()}").apply {
+                    isDaemon = true
+                }
+            }
+        )
+        // Bypasses OkHttp's default 5-requests-per-host cap so parallel CDN/R2 streams never throttle
+        val dispatcher = Dispatcher(executor).apply {
+            maxRequests = MAX_REQUESTS
+            maxRequestsPerHost = MAX_REQUESTS_PER_HOST
         }
         return OkHttpClient.Builder()
             .dispatcher(dispatcher)
@@ -370,7 +392,7 @@ class NetworkInterfaceManager(context: Context) {
         lastSampleTimeNs = System.nanoTime()
         samplerJob = scope.launch {
             while (isActive) {
-                delay(350L)
+                delay(SAMPLE_INTERVAL_MS)
                 val nowNs = System.nanoTime()
                 val elapsedSec = ((nowNs - lastSampleTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
                 lastSampleTimeNs = nowNs
@@ -379,21 +401,26 @@ class NetworkInterfaceManager(context: Context) {
                 val rawMobile = mobileWindowBytes.getAndSet(0L) / elapsedSec
                 val rawDefault = defaultWindowBytes.getAndSet(0L) / elapsedSec
 
-                // Responsive exponential moving average (fast rise, smooth decay)
+                // Fast-rise EMA sums all concurrent downloads accurately with minimal lag
                 smoothedWifiBps = blendSpeed(smoothedWifiBps, rawWifi)
                 smoothedMobileBps = blendSpeed(smoothedMobileBps, rawMobile)
                 smoothedDefaultBps = blendSpeed(smoothedDefaultBps, rawDefault)
 
-                val wifiDisplay = (smoothedWifiBps + if (_telemetry.value.wifiAvailable) smoothedDefaultBps else 0.0).toLong()
-                val mobileDisplay = (smoothedMobileBps + if (!_telemetry.value.wifiAvailable && _telemetry.value.mobileAvailable) smoothedDefaultBps else 0.0).toLong()
+                val state = _telemetry.value
+                val attributeDefaultToWifi = state.wifiAvailable && state.wifiEnabled
+                val attributeDefaultToMobile = !attributeDefaultToWifi && state.mobileAvailable && state.mobileEnabled
+
+                val wifiDisplay = (smoothedWifiBps + if (attributeDefaultToWifi) smoothedDefaultBps else 0.0).toLong()
+                val mobileDisplay = (smoothedMobileBps + if (attributeDefaultToMobile) smoothedDefaultBps else 0.0).toLong()
                 val totalDisplay = (smoothedWifiBps + smoothedMobileBps + smoothedDefaultBps).toLong()
+                val rawTotal = (rawWifi + rawMobile + rawDefault).toLong()
 
                 _telemetry.update { current ->
                     current.copy(
                         wifiSpeedBytesPerSec = wifiDisplay.coerceAtLeast(0L),
                         mobileSpeedBytesPerSec = mobileDisplay.coerceAtLeast(0L),
                         totalSpeedBytesPerSec = totalDisplay.coerceAtLeast(0L),
-                        peakSpeedBytesPerSec = maxOf(current.peakSpeedBytesPerSec, totalDisplay),
+                        peakSpeedBytesPerSec = maxOf(current.peakSpeedBytesPerSec, totalDisplay, rawTotal),
                         wifiSessionBytes = wifiTotalSessionBytes.get(),
                         mobileSessionBytes = mobileTotalSessionBytes.get()
                     )
@@ -404,12 +431,20 @@ class NetworkInterfaceManager(context: Context) {
 
     private fun blendSpeed(prev: Double, current: Double): Double {
         if (current < 1024.0 && prev < 4096.0) return 0.0
-        val alpha = if (current > prev) 0.55 else 0.35
+        val alpha = if (current > prev) 0.65 else 0.38
         return prev * (1.0 - alpha) + current * alpha
     }
 
     private fun unregisterSafely(callback: ConnectivityManager.NetworkCallback?) {
         if (callback == null) return
         runCatching { connectivityManager.unregisterNetworkCallback(callback) }
+    }
+
+    companion object {
+        const val MAX_REQUESTS = 128
+        const val MAX_REQUESTS_PER_HOST = 64
+        const val MAX_IDLE_CONNECTIONS = 64
+        const val KEEP_ALIVE_MINUTES = 5L
+        const val SAMPLE_INTERVAL_MS = 280L
     }
 }

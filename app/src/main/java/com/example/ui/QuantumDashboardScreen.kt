@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Filter1
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Settings
@@ -83,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.DownloadEntity
+import com.example.data.DownloadMode
 import com.example.data.DownloadStatus
 import com.example.ui.components.ActiveDownloadCard
 import com.example.ui.components.CompletedDownloadCard
@@ -240,7 +242,8 @@ fun QuantumDashboardScreen(
                                 TelemetrySection(
                                     state = state,
                                     onWifiToggle = viewModel::setWifiEnabled,
-                                    onMobileToggle = viewModel::setMobileEnabled
+                                    onMobileToggle = viewModel::setMobileEnabled,
+                                    onDownloadModeChange = viewModel::setDownloadMode
                                 )
                             }
                             item {
@@ -278,7 +281,8 @@ fun QuantumDashboardScreen(
                             TelemetrySection(
                                 state = state,
                                 onWifiToggle = viewModel::setWifiEnabled,
-                                onMobileToggle = viewModel::setMobileEnabled
+                                onMobileToggle = viewModel::setMobileEnabled,
+                                onDownloadModeChange = viewModel::setDownloadMode
                             )
                         }
                         item {
@@ -359,6 +363,7 @@ fun QuantumDashboardScreen(
             onWifiToggle = viewModel::setWifiEnabled,
             onMobileToggle = viewModel::setMobileEnabled,
             onMaxThreadsChange = viewModel::setMaxThreads,
+            onDownloadModeChange = viewModel::setDownloadMode,
             onAutoCheckToggle = viewModel::setAutoCheckUpdates,
             onCheckForUpdates = viewModel::checkForUpdatesManually,
             onOpenDeveloperInfo = {
@@ -638,7 +643,8 @@ private fun QuantumTopBar(
 private fun TelemetrySection(
     state: DashboardUiState,
     onWifiToggle: (Boolean) -> Unit,
-    onMobileToggle: (Boolean) -> Unit
+    onMobileToggle: (Boolean) -> Unit,
+    onDownloadModeChange: (DownloadMode) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         QuantumSpeedGauge(
@@ -684,6 +690,78 @@ private fun TelemetrySection(
                 modifier = Modifier.weight(1f)
             )
         }
+
+        // Compact 2-Mode Engine Toggle (Turbo Parallel vs Full-Speed Focus Queue)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(QuantumSurface)
+                .border(1.dp, QuantumBorder, RoundedCornerShape(14.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val isTurbo = state.settings.downloadMode == DownloadMode.TURBO_PARALLEL
+            DownloadModePill(
+                icon = Icons.Rounded.Bolt,
+                label = "Turbo Parallel",
+                accent = ElectricVioletSoft,
+                selected = isTurbo,
+                onClick = { onDownloadModeChange(DownloadMode.TURBO_PARALLEL) },
+                testTag = "dashboard_mode_turbo",
+                modifier = Modifier.weight(1f)
+            )
+            DownloadModePill(
+                icon = Icons.Rounded.Filter1,
+                label = "Focus Queue",
+                accent = NeonEmerald,
+                selected = !isTurbo,
+                onClick = { onDownloadModeChange(DownloadMode.FOCUS_QUEUE) },
+                testTag = "dashboard_mode_focus",
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadModePill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    accent: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (selected) accent.copy(alpha = 0.16f) else Color.Transparent)
+            .border(
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) accent.copy(alpha = 0.55f) else Color.Transparent,
+                shape = RoundedCornerShape(11.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) accent else QuantumTextMuted,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+            color = if (selected) QuantumTextPrimary else QuantumTextSecondary,
+            maxLines = 1
+        )
     }
 }
 

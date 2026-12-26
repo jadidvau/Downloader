@@ -181,14 +181,16 @@ fun QuantumSpeedGauge(
                     Icon(
                         imageVector = Icons.Rounded.Speed,
                         contentDescription = null,
-                        tint = QuantumTextMuted,
+                        tint = if (peakSpeedBps > 0L) NeonCyan else QuantumTextMuted,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "PEAK ${FormatUtils.formatSpeedMBps(peakSpeedBps)} MB/s",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = QuantumTextSecondary
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (peakSpeedBps > 0L) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (peakSpeedBps > 0L) NeonCyan else QuantumTextSecondary
                     )
                 }
             }
