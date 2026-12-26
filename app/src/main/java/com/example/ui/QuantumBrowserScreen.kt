@@ -114,13 +114,14 @@ import com.example.ui.theme.QuantumTextSecondary
 import kotlinx.coroutines.delay
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 const val QUANTUM_BROWSER_HOME_URL = "https://www.google.com"
 
 private const val FALLBACK_CHROME_MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-private val BLOCKED_AD_KEYWORDS = listOf(
+private val KNOWN_AD_KEYWORDS = listOf(
     "luugy",
     "popads",
     "popunder",
@@ -145,16 +146,9 @@ private val BLOCKED_AD_KEYWORDS = listOf(
     "realsrv",
     "trafficjunky",
     "juicyads",
-    "mgid.com",
-    "revcontent",
-    "taboola",
-    "outbrain",
     "admaven",
     "ad-maven",
     "adcash",
-    "adf.ly",
-    "shorte.st",
-    "ouo.press",
     "alwingulla",
     "in-page-push",
     "highperformanceformat",
@@ -162,63 +156,11 @@ private val BLOCKED_AD_KEYWORDS = listOf(
     "effectivegatecpm",
     "highcpmgate",
     "toprevenuegate",
-    "bestdisplaycontent",
     "pemsrv",
     "magsrv",
     "tsyndicate",
     "clksite",
-    "clkmon",
-    "redirecting-ad",
-    "zergnet",
-    "bet365",
-    "1xbet"
-)
-
-private val SUSPICIOUS_AD_QUERY_MARKERS = listOf(
-    "rb=",
-    "zoneid=",
-    "popunder=",
-    "clickid=",
-    "ban_id=",
-    "bannerid=",
-    "ad_id=",
-    "campaign_id=",
-    "utm_source=pop",
-    "subid=",
-    "sub_id="
-)
-
-private val TRUSTED_CROSS_ORIGIN_HOSTS = listOf(
-    "google.com",
-    "googleapis.com",
-    "googleusercontent.com",
-    "gstatic.com",
-    "youtube.com",
-    "youtu.be",
-    "github.com",
-    "githubusercontent.com",
-    "cloudflare.com",
-    "r2.cloudflarestorage.com",
-    "drive.google.com",
-    "mediafire.com",
-    "mega.nz",
-    "dropbox.com",
-    "onedrive.live.com",
-    "archive.org",
-    "telegram.org",
-    "t.me",
-    "discord.com",
-    "facebook.com",
-    "instagram.com",
-    "tiktok.com",
-    "twitter.com",
-    "x.com",
-    "reddit.com",
-    "vimeo.com",
-    "wikipedia.org",
-    "ssrn.com",
-    "researchgate.net",
-    "scholar.google.com"
+    "clkmon"
 )
 
 private data class BlockedRedirectNotice(
@@ -232,12 +174,6 @@ private data class BrowserErrorState(
     val errorCode: String,
     val message: String
 )
-
-private enum class AdBlockVerdict {
-    ALLOW,
-    BLOCK_KNOWN_AD,
-    BLOCK_SUSPICIOUS_REDIRECT
-}
 
 /**
  * Turns user input into either a direct HTTP/HTTPS URL or a Google Search URL.
@@ -282,72 +218,29 @@ private fun buildCleanChromeUserAgent(defaultUserAgent: String?): String {
     return cleaned
 }
 
-private fun extractRegistrableDomain(host: String): String {
-    val parts = host.lowercase(Locale.US).trim('.').split('.').filter { it.isNotBlank() }
-    if (parts.size <= 2) return parts.joinToString(".")
-    return "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
-}
-
-private fun isSameSite(urlA: String, urlB: String): Boolean {
-    val hostA = runCatching { Uri.parse(urlA).host.orEmpty() }.getOrDefault("")
-    val hostB = runCatching { Uri.parse(urlB).host.orEmpty() }.getOrDefault("")
-    if (hostA.isBlank() || hostB.isBlank()) return false
-    return extractRegistrableDomain(hostA) == extractRegistrableDomain(hostB)
-}
-
-private fun isTrustedCrossOriginHost(host: String): Boolean {
-    val lower = host.lowercase(Locale.US)
-    return TRUSTED_CROSS_ORIGIN_HOSTS.any { domain ->
-        lower == domain || lower.endsWith(".$domain")
-    }
-}
-
 /**
- * Classifies whether a target navigation URL is a known pop-under/ad network
- * or a suspicious cross-origin redirect hijack.
+ * Matches only clearly known ad/pop-under networks and explicit `?rb=` ad-redirect params.
+ * Unknown intermediate download-step domains are allowed so multi-step redirects work smoothly.
  */
-private fun evaluateAdRedirect(
-    targetUrl: String,
-    currentPageUrl: String,
-    isServerRedirect: Boolean
-): AdBlockVerdict {
-    val lowerUrl = targetUrl.lowercase(Locale.US)
-    val parsed = runCatching { Uri.parse(targetUrl) }.getOrNull() ?: return AdBlockVerdict.ALLOW
-    val host = parsed.host?.lowercase(Locale.US).orEmpty()
-    val query = parsed.encodedQuery?.lowercase(Locale.US).orEmpty()
+private fun isKnownAdUrl(url: String): Boolean {
+    if (url.isBlank()) return false
+    val lowerUrl = url.lowercase(Locale.US)
+    val parsed = runCatching { Uri.parse(url) }.getOrNull()
+    val host = parsed?.host?.lowercase(Locale.US).orEmpty()
+    val query = parsed?.encodedQuery?.lowercase(Locale.US).orEmpty()
 
-    if (host.isBlank()) return AdBlockVerdict.ALLOW
-
-    // 1. Direct match against common pop-under, ad-network, and hijack patterns
-    if (BLOCKED_AD_KEYWORDS.any { keyword -> lowerUrl.contains(keyword) }) {
-        return AdBlockVerdict.BLOCK_KNOWN_AD
+    if (KNOWN_AD_KEYWORDS.any { keyword -> host.contains(keyword) || lowerUrl.contains(keyword) }) {
+        return true
     }
 
-    // 2. Allow same-site navigations and known legitimate hosts (CDNs, video/cloud/auth services)
-    if (isSameSite(targetUrl, currentPageUrl) || isTrustedCrossOriginHost(host)) {
-        return AdBlockVerdict.ALLOW
+    // Explicit ?rb= / &rb= ad-redirect parameter
+    if (query.startsWith("rb=") || query.contains("&rb=") ||
+        lowerUrl.contains("?rb=") || lowerUrl.contains("&rb=")
+    ) {
+        return true
     }
 
-    // 3. Allow direct downloadable file URLs so the DownloadListener / interceptor can capture them
-    if (FormatUtils.looksLikeDirectDownloadUrl(targetUrl)) {
-        return AdBlockVerdict.ALLOW
-    }
-
-    // 4. Block suspicious tracking parameters (e.g., ?rb=...) combined with unfamiliar external domains
-    val hasRbParam = query.startsWith("rb=") || query.contains("&rb=")
-    val suspiciousQueryCount = SUSPICIOUS_AD_QUERY_MARKERS.count { marker ->
-        query.startsWith(marker) || query.contains("&$marker")
-    }
-    if (hasRbParam || suspiciousQueryCount >= 2) {
-        return AdBlockVerdict.BLOCK_SUSPICIOUS_REDIRECT
-    }
-
-    // 5. Block multi-hop server redirects carrying ad-style tracking params to random hosts
-    if (isServerRedirect && suspiciousQueryCount >= 1) {
-        return AdBlockVerdict.BLOCK_SUSPICIOUS_REDIRECT
-    }
-
-    return AdBlockVerdict.ALLOW
+    return false
 }
 
 private fun formatWebErrorCode(error: WebResourceError?): String {
@@ -428,6 +321,7 @@ fun QuantumBrowserScreen(
     val latestAdShieldEnabled by rememberUpdatedState(adShieldEnabled)
     val latestCurrentUrl by rememberUpdatedState(currentUrl)
     val latestContext by rememberUpdatedState(context)
+    val latestOnInterceptDownload by rememberUpdatedState(onInterceptDownload)
 
     // Auto-dismiss the subtle "Blocked redirect" pill after 6 seconds
     LaunchedEffect(blockedNotice?.timestampMs) {
@@ -863,36 +757,16 @@ fun QuantumBrowserScreen(
                                     return false
                                 }
 
-                                // Check Ad & Redirect Shield rules
-                                if (latestAdShieldEnabled) {
-                                    val verdict = evaluateAdRedirect(
-                                        targetUrl = targetUrl,
-                                        currentPageUrl = view?.url ?: latestCurrentUrl,
-                                        isServerRedirect = request.isRedirect
-                                    )
-                                    when (verdict) {
-                                        AdBlockVerdict.BLOCK_KNOWN_AD -> {
-                                            blockedCount++
-                                            if (request.isForMainFrame) {
-                                                blockedNotice = BlockedRedirectNotice(
-                                                    url = targetUrl,
-                                                    reason = "Blocked redirect"
-                                                )
-                                            }
-                                            return true
-                                        }
-                                        AdBlockVerdict.BLOCK_SUSPICIOUS_REDIRECT -> {
-                                            blockedCount++
-                                            if (request.isForMainFrame) {
-                                                blockedNotice = BlockedRedirectNotice(
-                                                    url = targetUrl,
-                                                    reason = "Blocked redirect"
-                                                )
-                                            }
-                                            return true
-                                        }
-                                        AdBlockVerdict.ALLOW -> Unit
+                                // Check Ad & Redirect Shield against strictly known ad/pop-under networks only
+                                if (latestAdShieldEnabled && isKnownAdUrl(targetUrl)) {
+                                    blockedCount++
+                                    if (request.isForMainFrame) {
+                                        blockedNotice = BlockedRedirectNotice(
+                                            url = targetUrl,
+                                            reason = "Blocked redirect"
+                                        )
                                     }
+                                    return true
                                 }
                                 return false
                             }
@@ -967,50 +841,165 @@ fun QuantumBrowserScreen(
                                 isUserGesture: Boolean,
                                 resultMsg: Message?
                             ): Boolean {
-                                val hitUrl = view?.hitTestResult?.extra?.takeIf { it.isNotBlank() }
+                                val mainWebView = view ?: return false
 
-                                // If Ad & Redirect Shield is ON, block pop-up ads and keep user on the download page
-                                if (latestAdShieldEnabled) {
+                                // Silently block background script-triggered pop-ups when Shield is ON
+                                if (latestAdShieldEnabled && !isUserGesture) {
                                     blockedCount++
-                                    if (!hitUrl.isNullOrBlank() &&
-                                        (hitUrl.startsWith("http://", ignoreCase = true) ||
-                                            hitUrl.startsWith("https://", ignoreCase = true))
-                                    ) {
+                                    return false
+                                }
+
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+
+                                // Create a lightweight temporary WebView to inspect the target URL before blocking
+                                val handled = AtomicBoolean(false)
+                                val destroyed = AtomicBoolean(false)
+                                val cleanUa = mainWebView.settings.userAgentString
+                                val refererUrl = mainWebView.url ?: latestCurrentUrl
+
+                                val tempWebView = WebView(latestContext)
+
+                                fun safeDestroyTemp() {
+                                    if (destroyed.compareAndSet(false, true)) {
+                                        tempWebView.stopLoading()
+                                        tempWebView.post {
+                                            runCatching { tempWebView.destroy() }
+                                        }
+                                    }
+                                }
+
+                                fun handlePopupNavigation(rawUrl: String?) {
+                                    if (rawUrl.isNullOrBlank() || rawUrl == "about:blank") return
+                                    if (!handled.compareAndSet(false, true)) return
+
+                                    val scheme = runCatching { Uri.parse(rawUrl).scheme?.lowercase(Locale.US) }.getOrNull()
+                                    if (scheme != "http" && scheme != "https") {
+                                        if (latestAdShieldEnabled) {
+                                            blockedCount++
+                                        }
+                                        safeDestroyTemp()
+                                        return
+                                    }
+
+                                    // Block strictly known ad/pop-under URLs when Shield is ON (unless allowed once)
+                                    val allowedOnce = allowOnceUrls.remove(rawUrl)
+                                    if (latestAdShieldEnabled && !allowedOnce && isKnownAdUrl(rawUrl)) {
+                                        blockedCount++
                                         blockedNotice = BlockedRedirectNotice(
-                                            url = hitUrl,
+                                            url = rawUrl,
                                             reason = "Blocked pop-up ad"
                                         )
-                                    } else {
                                         Toast.makeText(
                                             latestContext,
                                             "Blocked pop-up ad",
                                             Toast.LENGTH_SHORT
                                         ).show()
+                                        safeDestroyTemp()
+                                        return
                                     }
-                                    return false
+
+                                    // Legitimate direct download link -> hand straight to Quantum Downloader engine
+                                    if (FormatUtils.looksLikeDirectDownloadUrl(rawUrl)) {
+                                        val cookies = runCatching {
+                                            CookieManager.getInstance().getCookie(rawUrl)
+                                        }.getOrNull()
+                                        val smartName = FormatUtils.extractSmartFileName(
+                                            url = rawUrl,
+                                            contentDisposition = null,
+                                            mimeType = null
+                                        )
+                                        latestOnInterceptDownload(
+                                            rawUrl,
+                                            smartName,
+                                            DownloadRequestHeaders(
+                                                cookie = cookies,
+                                                userAgent = cleanUa,
+                                                referer = refererUrl
+                                            )
+                                        )
+                                        safeDestroyTemp()
+                                        return
+                                    }
+
+                                    // Legitimate navigation or multi-step download page -> load directly in main WebView
+                                    pageError = null
+                                    currentUrl = rawUrl
+                                    if (!isEditingAddress) addressInput = rawUrl
+                                    mainWebView.loadUrl(rawUrl)
+                                    safeDestroyTemp()
                                 }
 
-                                // When shield is explicitly turned OFF, route legitimate _blank links into current tab
-                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                                val tempPopupView = WebView(latestContext).apply {
-                                    settings.javaScriptEnabled = false
+                                tempWebView.apply {
+                                    settings.apply {
+                                        javaScriptEnabled = false
+                                        userAgentString = cleanUa
+                                    }
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                                    setDownloadListener { downloadUrl, userAgent, contentDisposition, mimeType, contentLength ->
+                                        if (downloadUrl.isNullOrBlank()) {
+                                            safeDestroyTemp()
+                                            return@setDownloadListener
+                                        }
+                                        if (!handled.compareAndSet(false, true)) {
+                                            safeDestroyTemp()
+                                            return@setDownloadListener
+                                        }
+                                        if (latestAdShieldEnabled && isKnownAdUrl(downloadUrl)) {
+                                            blockedCount++
+                                            Toast.makeText(
+                                                latestContext,
+                                                "Blocked pop-up ad",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            safeDestroyTemp()
+                                            return@setDownloadListener
+                                        }
+                                        val cookies = runCatching {
+                                            CookieManager.getInstance().getCookie(downloadUrl)
+                                        }.getOrNull()
+                                        val smartName = FormatUtils.extractSmartFileName(
+                                            url = downloadUrl,
+                                            contentDisposition = contentDisposition,
+                                            mimeType = mimeType
+                                        )
+                                        latestOnInterceptDownload(
+                                            downloadUrl,
+                                            smartName,
+                                            DownloadRequestHeaders(
+                                                cookie = cookies,
+                                                userAgent = userAgent ?: cleanUa,
+                                                referer = refererUrl,
+                                                contentDisposition = contentDisposition,
+                                                mimeType = mimeType,
+                                                contentLength = contentLength
+                                            )
+                                        )
+                                        safeDestroyTemp()
+                                    }
+
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
                                             popupView: WebView?,
                                             request: WebResourceRequest?
                                         ): Boolean {
-                                            val popupUrl = request?.url?.toString()
-                                            if (!popupUrl.isNullOrBlank() &&
-                                                (popupUrl.startsWith("http://", true) || popupUrl.startsWith("https://", true))
-                                            ) {
-                                                view?.loadUrl(popupUrl)
-                                            }
-                                            popupView?.destroy()
+                                            handlePopupNavigation(request?.url?.toString())
                                             return true
+                                        }
+
+                                        // Fallback safety net: Android WebView sometimes skips shouldOverrideUrlLoading for initial popup URL
+                                        override fun onPageStarted(
+                                            popupView: WebView?,
+                                            url: String?,
+                                            favicon: Bitmap?
+                                        ) {
+                                            super.onPageStarted(popupView, url, favicon)
+                                            handlePopupNavigation(url)
                                         }
                                     }
                                 }
-                                transport.webView = tempPopupView
+
+                                transport.webView = tempWebView
                                 resultMsg.sendToTarget()
                                 return true
                             }
@@ -1022,7 +1011,7 @@ fun QuantumBrowserScreen(
                             val cookies = runCatching {
                                 CookieManager.getInstance().getCookie(downloadUrl)
                             }.getOrNull()
-                            val referer = this.url ?: currentUrl
+                            val referer = this.url ?: latestCurrentUrl
                             val smartName = FormatUtils.extractSmartFileName(
                                 url = downloadUrl,
                                 contentDisposition = contentDisposition,
@@ -1036,7 +1025,7 @@ fun QuantumBrowserScreen(
                                 mimeType = mimeType,
                                 contentLength = contentLength
                             )
-                            onInterceptDownload(downloadUrl, smartName, headers)
+                            latestOnInterceptDownload(downloadUrl, smartName, headers)
                         }
 
                         webViewRef = this
