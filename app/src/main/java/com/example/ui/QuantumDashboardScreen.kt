@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Filter1
 import androidx.compose.material.icons.rounded.Inbox
@@ -86,9 +87,11 @@ import com.example.R
 import com.example.data.DownloadEntity
 import com.example.data.DownloadMode
 import com.example.data.DownloadStatus
+import com.example.data.LifetimeDataUsage
 import com.example.ui.components.ActiveDownloadCard
 import com.example.ui.components.CompletedDownloadCard
 import com.example.ui.components.NetworkInterfaceCard
+import com.example.ui.components.QualityPickerSheet
 import com.example.ui.components.QuantumSettingsSheet
 import com.example.ui.components.QuantumSpeedGauge
 import com.example.ui.components.UpdateDialog
@@ -115,6 +118,11 @@ fun QuantumDashboardScreen(
     val pendingBrowserUrl by viewModel.pendingBrowserUrl.collectAsStateWithLifecycle()
     val showDeveloperInfo by viewModel.showDeveloperInfo.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val lifetimeUsage by viewModel.lifetimeDataUsage.collectAsStateWithLifecycle()
+    val qualityPickerState by viewModel.qualityPickerState.collectAsStateWithLifecycle()
+    val videoEngineInitState by viewModel.videoEngineInitState.collectAsStateWithLifecycle()
+    val isUpdatingVideoEngine by viewModel.isUpdatingVideoEngine.collectAsStateWithLifecycle()
+    val videoEngineStatusMessage by viewModel.videoEngineStatusMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -241,6 +249,7 @@ fun QuantumDashboardScreen(
                             item {
                                 TelemetrySection(
                                     state = state,
+                                    lifetimeUsage = lifetimeUsage,
                                     onWifiToggle = viewModel::setWifiEnabled,
                                     onMobileToggle = viewModel::setMobileEnabled,
                                     onDownloadModeChange = viewModel::setDownloadMode
@@ -280,6 +289,7 @@ fun QuantumDashboardScreen(
                         item {
                             TelemetrySection(
                                 state = state,
+                                lifetimeUsage = lifetimeUsage,
                                 onWifiToggle = viewModel::setWifiEnabled,
                                 onMobileToggle = viewModel::setMobileEnabled,
                                 onDownloadModeChange = viewModel::setDownloadMode
@@ -337,6 +347,7 @@ fun QuantumDashboardScreen(
                         pendingUrl = pendingBrowserUrl,
                         onPendingUrlConsumed = viewModel::consumePendingBrowserUrl,
                         onInterceptDownload = viewModel::onBrowserInterceptDownload,
+                        onGrabVideo = viewModel::resolveVideoUrl,
                         onExitBrowser = { viewModel.selectTab(AppTab.DOWNLOADS) }
                     )
                 }
@@ -359,6 +370,10 @@ fun QuantumDashboardScreen(
     if (state.showSettings) {
         QuantumSettingsSheet(
             settings = state.settings,
+            lifetimeUsage = lifetimeUsage,
+            videoEngineInitState = videoEngineInitState,
+            isUpdatingVideoEngine = isUpdatingVideoEngine,
+            videoEngineStatusMessage = videoEngineStatusMessage,
             updateState = updateState,
             onWifiToggle = viewModel::setWifiEnabled,
             onMobileToggle = viewModel::setMobileEnabled,
@@ -366,6 +381,7 @@ fun QuantumDashboardScreen(
             onDownloadModeChange = viewModel::setDownloadMode,
             onAutoCheckToggle = viewModel::setAutoCheckUpdates,
             onCheckForUpdates = viewModel::checkForUpdatesManually,
+            onUpdateVideoEngine = viewModel::updateVideoEngine,
             onOpenDeveloperInfo = {
                 viewModel.setSettingsVisible(false)
                 viewModel.setDeveloperInfoVisible(true)
@@ -373,6 +389,15 @@ fun QuantumDashboardScreen(
             onDismiss = { viewModel.setSettingsVisible(false) }
         )
     }
+
+    QualityPickerSheet(
+        state = qualityPickerState,
+        onSelectQuality = viewModel::startVideoQualityDownload,
+        onOpenInBrowser = { url ->
+            viewModel.openInBrowser(url, "Opened in Quantum Browser")
+        },
+        onDismiss = viewModel::dismissQualityPicker
+    )
 
     UpdateDialog(
         state = updateState,
@@ -642,6 +667,7 @@ private fun QuantumTopBar(
 @Composable
 private fun TelemetrySection(
     state: DashboardUiState,
+    lifetimeUsage: LifetimeDataUsage,
     onWifiToggle: (Boolean) -> Unit,
     onMobileToggle: (Boolean) -> Unit,
     onDownloadModeChange: (DownloadMode) -> Unit
@@ -691,6 +717,9 @@ private fun TelemetrySection(
             )
         }
 
+        // Glowing Real-Time Lifetime Data Counter (MB -> GB -> TB)
+        LifetimeDataCounterPill(usage = lifetimeUsage)
+
         // Compact 2-Mode Engine Toggle (Turbo Parallel vs Full-Speed Focus Queue)
         Row(
             modifier = Modifier
@@ -721,6 +750,99 @@ private fun TelemetrySection(
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+@Composable
+private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        QuantumSurface,
+                        ElectricViolet.copy(alpha = 0.14f),
+                        QuantumSurface
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        NeonCyan.copy(alpha = 0.45f),
+                        ElectricVioletSoft.copy(alpha = 0.55f),
+                        NeonEmerald.copy(alpha = 0.45f)
+                    )
+                ),
+                shape = RoundedCornerShape(14.dp)
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("lifetime_data_counter_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(ElectricViolet.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DataUsage,
+                    contentDescription = null,
+                    tint = NeonCyan,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = "TOTAL DOWNLOADED",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 0.9.sp
+                    ),
+                    color = QuantumTextMuted
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Wi-Fi ${usage.formattedWifi}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.5.sp
+                        ),
+                        color = NeonCyan
+                    )
+                    Text(
+                        text = "Mobile ${usage.formattedMobile}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.5.sp
+                        ),
+                        color = NeonEmerald
+                    )
+                }
+            }
+        }
+        Text(
+            text = usage.formattedTotal,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp
+            ),
+            color = QuantumTextPrimary,
+            modifier = Modifier.testTag("lifetime_data_total_value")
+        )
     }
 }
 

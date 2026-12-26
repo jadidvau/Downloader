@@ -1,16 +1,21 @@
 package com.example
 
 import android.app.Application
+import com.example.data.DataUsageTracker
 import com.example.data.DownloadDatabase
 import com.example.data.DownloadRepository
 import com.example.data.QuantumPreferences
 import com.example.engine.SegmentedDownloadEngine
+import com.example.engine.VideoResolver
 import com.example.network.NetworkInterfaceManager
 import com.example.service.DownloadService
 import com.example.updater.UpdateManager
 
 class QuantumApp : Application() {
     lateinit var preferences: QuantumPreferences
+        private set
+
+    lateinit var dataUsageTracker: DataUsageTracker
         private set
 
     lateinit var database: DownloadDatabase
@@ -25,6 +30,9 @@ class QuantumApp : Application() {
     lateinit var downloadEngine: SegmentedDownloadEngine
         private set
 
+    lateinit var videoResolver: VideoResolver
+        private set
+
     lateinit var updateManager: UpdateManager
         private set
 
@@ -33,9 +41,13 @@ class QuantumApp : Application() {
         DownloadService.ensureNotificationChannel(this)
 
         preferences = QuantumPreferences(this)
+        dataUsageTracker = DataUsageTracker(this)
         database = DownloadDatabase.getInstance(this)
         repository = DownloadRepository(database.downloadDao(), database.segmentDao())
-        networkManager = NetworkInterfaceManager(this).apply {
+        networkManager = NetworkInterfaceManager(
+            context = this,
+            dataUsageTracker = dataUsageTracker
+        ).apply {
             val saved = preferences.settings.value
             setWifiEnabled(saved.wifiEnabled)
             setMobileEnabled(saved.mobileEnabled)
@@ -45,13 +57,24 @@ class QuantumApp : Application() {
             context = this,
             repository = repository,
             networkManager = networkManager,
-            preferences = preferences
+            preferences = preferences,
+            dataUsageTracker = dataUsageTracker
         )
+        videoResolver = VideoResolver(
+            context = this,
+            repository = repository,
+            networkManager = networkManager,
+            dataUsageTracker = dataUsageTracker
+        ).apply {
+            initializeAsync()
+        }
         updateManager = UpdateManager(this)
     }
 
     override fun onTerminate() {
+        dataUsageTracker.stop()
         networkManager.stop()
         super.onTerminate()
     }
 }
+

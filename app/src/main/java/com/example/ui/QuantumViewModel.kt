@@ -11,13 +11,20 @@ import com.example.data.DownloadEntity
 import com.example.data.DownloadMode
 import com.example.data.DownloadStatus
 import com.example.data.FormatUtils
+import com.example.data.LifetimeDataUsage
 import com.example.data.QuantumSettings
 import com.example.data.SegmentEntity
 import com.example.engine.DownloadRequestHeaders
+import com.example.engine.ResolvedVideoInfo
+import com.example.engine.VideoEngineInitState
+import com.example.engine.VideoQualityOption
+import com.example.engine.VideoResolver
 import com.example.network.NetworkTelemetry
 import com.example.service.DownloadService
+import com.example.ui.components.QualityPickerUiState
 import com.example.updater.ReleaseInfo
 import com.example.updater.UpdateUiState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -73,6 +80,8 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     private val repository = app.repository
     private val networkManager = app.networkManager
     private val downloadEngine = app.downloadEngine
+    private val videoResolver = app.videoResolver
+    private val dataUsageTracker = app.dataUsageTracker
     private val preferences = app.preferences
     private val updateManager = app.updateManager
 
@@ -82,23 +91,39 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     private val _showDeveloperInfo = MutableStateFlow(false)
     private val _selectedTab = MutableStateFlow(AppTab.DOWNLOADS)
     private val _pendingBrowserUrl = MutableStateFlow<String?>(null)
+    private val _qualityPickerState = MutableStateFlow<QualityPickerUiState>(QualityPickerUiState.Hidden)
+    private val _isUpdatingVideoEngine = MutableStateFlow(false)
+    private val _videoEngineStatusMessage = MutableStateFlow<String?>(null)
+
+    private var activeResolveJob: Job? = null
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     val showDeveloperInfo: StateFlow<Boolean> = _showDeveloperInfo.asStateFlow()
-
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
     val pendingBrowserUrl: StateFlow<String?> = _pendingBrowserUrl.asStateFlow()
     val updateState: StateFlow<UpdateUiState> = updateManager.state
+    val lifetimeDataUsage: StateFlow<LifetimeDataUsage> = dataUsageTracker.usage
+    val qualityPickerState: StateFlow<QualityPickerUiState> = _qualityPickerState.asStateFlow()
+    val videoEngineInitState: StateFlow<VideoEngineInitState> = videoResolver.initState
+    val isUpdatingVideoEngine: StateFlow<Boolean> = _isUpdatingVideoEngine.asStateFlow()
+    val videoEngineStatusMessage: StateFlow<String?> = _videoEngineStatusMessage.asStateFlow()
 
     init {
-        // Automatically route HTML landing pages detected by the engine straight to Quantum Browser
+        // When direct HTTP Range hits an HTML page, try yt-dlp first; fall back to Quantum Browser if no video found
         viewModelScope.launch {
             downloadEngine.browserRedirectEvents.collect { event ->
-                _pendingBrowserUrl.value = event.url
-                _selectedTab.value = AppTab.BROWSER
-                _events.tryEmit(event.reason)
+                val result = videoResolver.fetchVideoInfo(event.url)
+                val info = result.getOrNull()
+                if (info != null && info.qualities.isNotEmpty()) {
+                    _qualityPickerState.value = QualityPickerUiState.Ready(info)
+                    _events.tryEmit("Video detected on page — choose your quality")
+                } else {
+                    _pendingBrowserUrl.value = event.url
+                    _selectedTab.value = AppTab.BROWSER
+                    _events.tryEmit(event.reason)
+                }
             }
         }
     }
@@ -233,8 +258,70 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         _urlInput.value = ""
+        if (VideoResolver.isSupportedVideoPlatform(raw)) {
+            resolveVideoUrl(raw)
+            return
+        }
         DownloadService.startDownload(app, raw)
         _events.tryEmit("Quantum engine started (${preferences.settings.value.maxThreads} max threads)")
+    }
+
+    fun resolveVideoUrl(url: String) {
+        val trimmed = url.trim()
+        if (!isValidDirectUrl(trimmed)) return
+        activeResolveJob?.cancel()
+        _qualityPickerState.value = QualityPickerUiState.Loading(trimmed)
+        activeResolveJob = viewModelScope.launch {
+            val result = videoResolver.fetchVideoInfo(trimmed)
+            result.onSuccess { info ->
+                _qualityPickerState.value = QualityPickerUiState.Ready(info)
+            }.onFailure { err ->
+                _qualityPickerState.value = QualityPickerUiState.Error(
+                    url = trimmed,
+                    message = err.message ?: "Unable to extract video formats from this link"
+                )
+            }
+        }
+    }
+
+    fun startVideoQualityDownload(info: ResolvedVideoInfo, option: VideoQualityOption) {
+        _qualityPickerState.value = QualityPickerUiState.Hidden
+        viewModelScope.launch {
+            runCatching {
+                videoResolver.startVideoDownload(info, option)
+            }.onSuccess {
+                _selectedTab.value = AppTab.DOWNLOADS
+                _selectedFilter.value = DownloadFilter.ALL
+                val label = if (option.isAudioOnly) "Audio (MP3)" else option.label
+                _events.tryEmit("Downloading ${info.platformName} • $label")
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Failed to start video download")
+            }
+        }
+    }
+
+    fun dismissQualityPicker() {
+        activeResolveJob?.cancel()
+        activeResolveJob = null
+        _qualityPickerState.value = QualityPickerUiState.Hidden
+    }
+
+    fun updateVideoEngine() {
+        if (_isUpdatingVideoEngine.value) return
+        _isUpdatingVideoEngine.value = true
+        _videoEngineStatusMessage.value = "Checking for latest yt-dlp release..."
+        viewModelScope.launch {
+            val result = videoResolver.updateVideoEngine()
+            result.onSuccess { message ->
+                _videoEngineStatusMessage.value = message
+                _events.tryEmit(message)
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not update video engine"
+                _videoEngineStatusMessage.value = msg
+                _events.tryEmit(msg)
+            }
+            _isUpdatingVideoEngine.value = false
+        }
     }
 
     /**
@@ -258,11 +345,17 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Smart router for links arriving from Chrome / other browsers via ACTION_SEND or ACTION_VIEW.
+     * Smart router for links arriving from Chrome / other apps via ACTION_SEND or ACTION_VIEW.
      */
     fun handleIncomingExternalLink(rawText: String, mimeType: String? = null, isViewAction: Boolean = false) {
         val extracted = Regex("https?://\\S+").find(rawText)?.value?.trimEnd('.', ',', ')') ?: rawText.trim()
         if (!isValidDirectUrl(extracted)) return
+
+        if (VideoResolver.isSupportedVideoPlatform(extracted)) {
+            _selectedTab.value = AppTab.DOWNLOADS
+            resolveVideoUrl(extracted)
+            return
+        }
 
         val isDirectFile = FormatUtils.looksLikeDirectDownloadUrl(extracted, mimeType) ||
             (isViewAction && !mimeType.isNullOrBlank() && !mimeType.startsWith("text/html", ignoreCase = true))
@@ -284,6 +377,10 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun pauseDownload(id: Long) {
+        if (videoResolver.isActiveVideoDownload(id)) {
+            videoResolver.cancelVideoDownload(id)
+            return
+        }
         DownloadService.pauseDownload(app, id)
     }
 
@@ -292,10 +389,15 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun cancelDownload(id: Long) {
+        if (videoResolver.cancelVideoDownload(id)) {
+            _events.tryEmit("Video download cancelled")
+            return
+        }
         DownloadService.cancelDownload(app, id)
     }
 
     fun deleteDownload(id: Long) {
+        videoResolver.cancelVideoDownload(id)
         downloadEngine.deleteDownload(id, removeTempFiles = true)
     }
 

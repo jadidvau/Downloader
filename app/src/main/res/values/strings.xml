@@ -33,4 +33,7 @@
     <string name="cd_open_profile_link">Open profile link</string>
     <string name="cd_expand_publications">Expand publications</string>
     <string name="cd_collapse_publications">Collapse publications</string>
+    <string name="cd_grab_video">Grab video formats from this page</string>
+    <string name="cd_close_quality_picker">Close quality picker</string>
+    <string name="cd_update_video_engine">Update video engine</string>
 </resources>

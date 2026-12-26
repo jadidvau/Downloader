@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.example.data.DataUsageTracker
 import com.example.data.NetworkSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +56,10 @@ data class NetworkTelemetry(
     val hasAnyNetwork: Boolean get() = wifiActive || mobileActive || defaultAvailable
 }
 
-class NetworkInterfaceManager(context: Context) {
+class NetworkInterfaceManager(
+    context: Context,
+    private val dataUsageTracker: DataUsageTracker? = null
+) {
     private val connectivityManager =
         context.applicationContext.getSystemService(ConnectivityManager::class.java)
 
@@ -139,6 +143,7 @@ class NetworkInterfaceManager(context: Context) {
 
     fun recordBytes(source: NetworkSource, byteCount: Long) {
         if (byteCount <= 0L) return
+        val preferWifi = _telemetry.value.wifiAvailable && _telemetry.value.wifiEnabled
         when (source) {
             NetworkSource.WIFI -> {
                 wifiWindowBytes.addAndGet(byteCount)
@@ -150,13 +155,14 @@ class NetworkInterfaceManager(context: Context) {
             }
             NetworkSource.DEFAULT -> {
                 defaultWindowBytes.addAndGet(byteCount)
-                if (_telemetry.value.wifiAvailable && _telemetry.value.wifiEnabled) {
+                if (preferWifi) {
                     wifiTotalSessionBytes.addAndGet(byteCount)
                 } else {
                     mobileTotalSessionBytes.addAndGet(byteCount)
                 }
             }
         }
+        dataUsageTracker?.recordBytes(source, byteCount, preferWifiForDefault = preferWifi)
     }
 
     fun resetPeakSpeed() {

@@ -22,3 +22,13 @@
 
 # Keep BuildConfig fields
 -keep class com.example.BuildConfig { *; }
+
+# youtubedl-android (yt-dlp + FFmpeg)
+-keep class com.yausername.** { *; }
+-dontwarn com.yausername.**
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.apache.commons.io.**
+
+# Jetpack DataStore Preferences
+-dontwarn androidx.datastore.**
+

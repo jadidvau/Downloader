@@ -21,13 +21,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Filter1
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -51,8 +54,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.data.DownloadMode
+import com.example.data.LifetimeDataUsage
 import com.example.data.QuantumPreferences
 import com.example.data.QuantumSettings
+import com.example.engine.VideoEngineInitState
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElectricVioletSoft
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -71,6 +76,10 @@ import kotlin.math.roundToInt
 @Composable
 fun QuantumSettingsSheet(
     settings: QuantumSettings,
+    lifetimeUsage: LifetimeDataUsage,
+    videoEngineInitState: VideoEngineInitState,
+    isUpdatingVideoEngine: Boolean,
+    videoEngineStatusMessage: String?,
     updateState: UpdateUiState,
     onWifiToggle: (Boolean) -> Unit,
     onMobileToggle: (Boolean) -> Unit,
@@ -78,6 +87,7 @@ fun QuantumSettingsSheet(
     onDownloadModeChange: (DownloadMode) -> Unit,
     onAutoCheckToggle: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
+    onUpdateVideoEngine: () -> Unit,
     onOpenDeveloperInfo: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -299,6 +309,126 @@ fun QuantumSettingsSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            // Lifetime Data Usage Breakdown Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(QuantumObsidian)
+                    .border(1.dp, NeonCyan.copy(alpha = 0.3f), RoundedCornerShape(18.dp))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.DataUsage,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "LIFETIME DATA",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                letterSpacing = 1.sp
+                            ),
+                            color = QuantumTextMuted
+                        )
+                    }
+                    Text(
+                        text = lifetimeUsage.formattedTotal,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = QuantumTextPrimary,
+                        modifier = Modifier.testTag("settings_lifetime_total")
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(NeonCyan.copy(alpha = 0.1f))
+                            .border(1.dp, NeonCyan.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wifi,
+                                contentDescription = null,
+                                tint = NeonCyan,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Wi-Fi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = QuantumTextSecondary
+                            )
+                        }
+                        Text(
+                            text = lifetimeUsage.formattedWifi,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
+                            ),
+                            color = NeonCyan
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(NeonEmerald.copy(alpha = 0.1f))
+                            .border(1.dp, NeonEmerald.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.SignalCellularAlt,
+                                contentDescription = null,
+                                tint = NeonEmerald,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Mobile",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = QuantumTextSecondary
+                            )
+                        }
+                        Text(
+                            text = lifetimeUsage.formattedMobile,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
+                            ),
+                            color = NeonEmerald
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
             val isChecking = updateState is UpdateUiState.Checking
             Button(
                 onClick = onCheckForUpdates,
@@ -330,6 +460,66 @@ fun QuantumSettingsSheet(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Check for Updates", fontWeight = FontWeight.SemiBold)
                 }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Subtle yt-dlp Video Engine Updater Button
+            OutlinedButton(
+                onClick = onUpdateVideoEngine,
+                enabled = !isUpdatingVideoEngine,
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = ElectricVioletSoft.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("update_video_engine_button")
+            ) {
+                if (isUpdatingVideoEngine) {
+                    CircularProgressIndicator(
+                        color = ElectricVioletSoft,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Updating Video Engine...",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ElectricVioletSoft
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.HighQuality,
+                        contentDescription = null,
+                        tint = ElectricVioletSoft,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Update Video Engine (yt-dlp)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = QuantumTextPrimary
+                    )
+                }
+            }
+
+            val engineCaption = videoEngineStatusMessage ?: when (videoEngineInitState) {
+                VideoEngineInitState.Ready -> "yt-dlp + FFmpeg ready for 4K / MP3 extraction"
+                VideoEngineInitState.Initializing -> "Initializing yt-dlp + FFmpeg engine..."
+                is VideoEngineInitState.Unavailable -> "Engine note: ${videoEngineInitState.reason}"
+                VideoEngineInitState.Idle -> null
+            }
+            if (!engineCaption.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = engineCaption,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = QuantumTextMuted,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import com.example.data.DataUsageTracker
 import com.example.data.DownloadEntity
 import com.example.data.DownloadMode
 import com.example.data.DownloadRepository
@@ -87,7 +88,8 @@ class SegmentedDownloadEngine(
     context: Context,
     private val repository: DownloadRepository,
     private val networkManager: NetworkInterfaceManager,
-    private val preferences: QuantumPreferences
+    private val preferences: QuantumPreferences,
+    private val dataUsageTracker: DataUsageTracker? = null
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -260,6 +262,7 @@ class SegmentedDownloadEngine(
                     errorMessage = e.message?.take(180) ?: "Download failed"
                 )
             } finally {
+                dataUsageTracker?.flushAsync()
                 activeJobs.remove(downloadId)
                 activeThreadCounters.remove(downloadId)
                 updateCounters()
@@ -305,6 +308,7 @@ class SegmentedDownloadEngine(
             activeJobs.remove(downloadId)?.cancel()
         }
         scope.launch {
+            dataUsageTracker?.flushAsync()
             val current = repository.getDownload(downloadId)
             if (current != null && current.downloadStatus.isActive) {
                 repository.updateStatus(downloadId, DownloadStatus.PAUSED)
@@ -349,6 +353,7 @@ class SegmentedDownloadEngine(
             activeJobs.remove(downloadId)?.cancel()
         }
         scope.launch {
+            dataUsageTracker?.flushAsync()
             repository.updateStatus(downloadId, DownloadStatus.CANCELLED)
             cleanupParts(downloadId)
             repository.saveSegments(downloadId, emptyList())
@@ -574,6 +579,7 @@ class SegmentedDownloadEngine(
 
         cleanupParts(downloadId)
         repository.saveSegments(downloadId, emptyList())
+        dataUsageTracker?.flushAsync()
         updateCounters()
     }
 

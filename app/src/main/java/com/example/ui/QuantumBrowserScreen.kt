@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
@@ -46,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,7 +75,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.data.FormatUtils
 import com.example.engine.DownloadRequestHeaders
+import com.example.engine.VideoResolver
 import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.ElectricVioletSoft
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
@@ -117,6 +122,7 @@ fun QuantumBrowserScreen(
     pendingUrl: String?,
     onPendingUrlConsumed: () -> Unit,
     onInterceptDownload: (url: String, fileName: String, headers: DownloadRequestHeaders) -> Unit,
+    onGrabVideo: (String) -> Unit = {},
     onExitBrowser: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -329,31 +335,67 @@ fun QuantumBrowserScreen(
                     }
                 }
 
-                // Download Interceptor Active Pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(NeonEmerald.copy(alpha = 0.12f))
-                        .border(1.dp, NeonEmerald.copy(alpha = 0.4f), RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = NeonEmerald,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "INTERCEPTOR ON",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 9.5.sp
-                        ),
-                        color = NeonEmerald
-                    )
+                    if (VideoResolver.isSupportedVideoPlatform(currentUrl)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .background(ElectricViolet.copy(alpha = 0.24f))
+                                .border(1.dp, ElectricVioletSoft.copy(alpha = 0.7f), RoundedCornerShape(50))
+                                .clickable { onGrabVideo(currentUrl) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("browser_grab_video_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.HighQuality,
+                                contentDescription = stringResource(R.string.cd_grab_video),
+                                tint = ElectricVioletSoft,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "GRAB VIDEO",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.5.sp
+                                ),
+                                color = QuantumTextPrimary
+                            )
+                        }
+                    }
+
+                    // Download Interceptor Active Pill
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(NeonEmerald.copy(alpha = 0.12f))
+                            .border(1.dp, NeonEmerald.copy(alpha = 0.4f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = NeonEmerald,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (VideoResolver.isSupportedVideoPlatform(currentUrl)) "ON" else "INTERCEPTOR ON",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 9.5.sp
+                            ),
+                            color = NeonEmerald
+                        )
+                    }
                 }
             }
         }
