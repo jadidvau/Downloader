@@ -1,0 +1,321 @@
+package com.example.updater
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.example.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+data class ReleaseInfo(
+    val tagName: String,
+    val versionName: String,
+    val title: String,
+    val releaseNotes: String,
+    val apkDownloadUrl: String,
+    val apkFileName: String,
+    val apkSizeBytes: Long,
+    val htmlUrl: String
+)
+
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val currentVersion: String) : UpdateUiState
+    data class NotConfigured(val message: String) : UpdateUiState
+    data class Available(val release: ReleaseInfo) : UpdateUiState
+    data class Downloading(
+        val release: ReleaseInfo,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val speedBytesPerSec: Long
+    ) : UpdateUiState {
+        val progress: Float
+            get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+    }
+    data class PermissionRequired(val release: ReleaseInfo, val apkFile: File) : UpdateUiState
+    data class ReadyToInstall(val release: ReleaseInfo, val apkFile: File) : UpdateUiState
+    data class Error(val message: String, val release: ReleaseInfo? = null) : UpdateUiState
+}
+
+class UpdateManager(context: Context) {
+    private val appContext = context.applicationContext
+    private val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val _state = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val state: StateFlow<UpdateUiState> = _state.asStateFlow()
+
+    private var pendingApkFile: File? = null
+    private var pendingRelease: ReleaseInfo? = null
+
+    val isRepoConfigured: Boolean
+        get() = BuildConfig.GITHUB_REPO.isNotBlank() && BuildConfig.GITHUB_REPO.contains("/")
+
+    suspend fun checkForUpdates(silentIfUpToDate: Boolean = false) {
+        if (!isRepoConfigured) {
+            if (!silentIfUpToDate) {
+                _state.value = UpdateUiState.NotConfigured(
+                    "GitHub repository auto-populates automatically when built by GitHub Actions (-PGITHUB_REPO)."
+                )
+            }
+            return
+        }
+
+        _state.value = UpdateUiState.Checking
+        val repo = BuildConfig.GITHUB_REPO.trim()
+        val apiUrl = "https://api.github.com/repos/$repo/releases/latest"
+
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url(apiUrl)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "QuantumDownloader/${BuildConfig.VERSION_NAME}")
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 404) {
+                        throw IOException("No published GitHub Releases found yet for $repo.")
+                    }
+                    if (!response.isSuccessful) {
+                        throw IOException("GitHub API returned HTTP ${response.code}.")
+                    }
+                    val bodyStr = response.body?.string().orEmpty()
+                    parseLatestRelease(JSONObject(bodyStr))
+                }
+            }
+        }
+
+        result.fold(
+            onSuccess = { release ->
+                if (release == null) {
+                    if (!silentIfUpToDate) {
+                        _state.value = UpdateUiState.UpToDate(BuildConfig.VERSION_NAME)
+                    } else {
+                        _state.value = UpdateUiState.Idle
+                    }
+                } else if (isNewerVersion(release.versionName, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
+                    _state.value = UpdateUiState.Available(release)
+                } else {
+                    if (!silentIfUpToDate) {
+                        _state.value = UpdateUiState.UpToDate(BuildConfig.VERSION_NAME)
+                    } else {
+                        _state.value = UpdateUiState.Idle
+                    }
+                }
+            },
+            onFailure = { error ->
+                if (!silentIfUpToDate) {
+                    _state.value = UpdateUiState.Error(error.message ?: "Unable to check for updates.")
+                } else {
+                    _state.value = UpdateUiState.Idle
+                }
+            }
+        )
+    }
+
+    suspend fun downloadAndInstall(release: ReleaseInfo) {
+        val apkFile = File(updatesDir, "update.apk")
+        if (apkFile.exists()) apkFile.delete()
+
+        _state.value = UpdateUiState.Downloading(release, 0L, release.apkSizeBytes, 0L)
+
+        val downloadResult = withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url(release.apkDownloadUrl)
+                    .header("User-Agent", "QuantumDownloader/${BuildConfig.VERSION_NAME}")
+                    .header("Accept", "application/octet-stream")
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IOException("Failed to download APK (HTTP ${response.code}).")
+                    }
+                    val body = response.body ?: throw IOException("Empty APK response.")
+                    val total = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
+                    var downloaded = 0L
+                    var windowBytes = 0L
+                    var lastSampleNs = System.nanoTime()
+                    val buffer = ByteArray(64 * 1024)
+
+                    BufferedInputStream(body.byteStream(), 64 * 1024).use { input ->
+                        FileOutputStream(apkFile).use { output ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                windowBytes += read
+
+                                val nowNs = System.nanoTime()
+                                val dtSec = (nowNs - lastSampleNs) / 1_000_000_000.0
+                                if (dtSec >= 0.2) {
+                                    val speedBps = (windowBytes / dtSec).toLong()
+                                    windowBytes = 0L
+                                    lastSampleNs = nowNs
+                                    _state.value = UpdateUiState.Downloading(
+                                        release = release,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = total,
+                                        speedBytesPerSec = speedBps
+                                    )
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (!apkFile.exists() || apkFile.length() == 0L) {
+                        throw IOException("Downloaded APK is empty.")
+                    }
+                    apkFile
+                }
+            }
+        }
+
+        downloadResult.fold(
+            onSuccess = { file ->
+                pendingApkFile = file
+                pendingRelease = release
+                if (canInstallPackages()) {
+                    _state.value = UpdateUiState.ReadyToInstall(release, file)
+                    launchPackageInstaller(file)
+                } else {
+                    _state.value = UpdateUiState.PermissionRequired(release, file)
+                }
+            },
+            onFailure = { err ->
+                _state.value = UpdateUiState.Error(
+                    message = err.message ?: "APK download failed.",
+                    release = release
+                )
+            }
+        )
+    }
+
+    fun canInstallPackages(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            appContext.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${appContext.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+        }
+    }
+
+    fun retryInstallIfPending() {
+        val file = pendingApkFile ?: return
+        val release = pendingRelease ?: return
+        if (file.exists() && canInstallPackages()) {
+            _state.value = UpdateUiState.ReadyToInstall(release, file)
+            launchPackageInstaller(file)
+        }
+    }
+
+    fun launchPackageInstaller(apkFile: File = File(updatesDir, "update.apk")) {
+        if (!apkFile.exists()) return
+        val authority = "${appContext.packageName}.fileprovider"
+        val apkUri: Uri = FileProvider.getUriForFile(appContext, authority, apkFile)
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { appContext.startActivity(installIntent) }
+            .onFailure { err ->
+                _state.value = UpdateUiState.Error(
+                    message = err.message ?: "Unable to launch package installer.",
+                    release = pendingRelease
+                )
+            }
+    }
+
+    fun dismiss() {
+        _state.value = UpdateUiState.Idle
+    }
+
+    private fun parseLatestRelease(json: JSONObject): ReleaseInfo? {
+        val tagName = json.optString("tag_name", "").trim()
+        if (tagName.isBlank()) return null
+
+        val assets = json.optJSONArray("assets") ?: return null
+        var apkUrl = ""
+        var apkName = ""
+        var apkSize = -1L
+
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            if (name.endsWith(".apk", ignoreCase = true)) {
+                apkUrl = asset.optString("browser_download_url", "")
+                apkName = name
+                apkSize = asset.optLong("size", -1L)
+                break
+            }
+        }
+        if (apkUrl.isBlank()) return null
+
+        val normalizedVersion = tagName.removePrefix("v").removePrefix("V").trim()
+        return ReleaseInfo(
+            tagName = tagName,
+            versionName = normalizedVersion,
+            title = json.optString("name", tagName).ifBlank { tagName },
+            releaseNotes = json.optString("body", "Performance improvements and bug fixes.")
+                .ifBlank { "Performance improvements and bug fixes." },
+            apkDownloadUrl = apkUrl,
+            apkFileName = apkName,
+            apkSizeBytes = apkSize,
+            htmlUrl = json.optString("html_url", "")
+        )
+    }
+
+    /**
+     * Compares semantic versions (e.g. "1.0.12" vs "1.0.5") and also checks patch/run_number
+     * against BuildConfig.VERSION_CODE for reliable CI-numbered upgrades.
+     */
+    internal fun isNewerVersion(remote: String, local: String, localVersionCode: Int): Boolean {
+        val remoteParts = remote.split('.').mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
+        val localParts = local.split('.').mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
+        val maxLen = maxOf(remoteParts.size, localParts.size)
+        for (i in 0 until maxLen) {
+            val r = remoteParts.getOrElse(i) { 0 }
+            val l = localParts.getOrElse(i) { 0 }
+            if (r != l) return r > l
+        }
+        if (remoteParts.size == 3 && remoteParts[2] > localVersionCode) {
+            return true
+        }
+        return false
+    }
+}

@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Quantum Downloader</string>
+    <string name="notification_channel_name">Active Downloads</string>
+    <string name="notification_channel_description">Shows live speed, progress, and pause/resume controls for downloads</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_pause_all">Pause All</string>
+    <string name="action_resume_all">Resume All</string>
+    <string name="cd_wifi_toggle">Toggle Wi-Fi acceleration</string>
+    <string name="cd_mobile_toggle">Toggle Mobile Data acceleration</string>
+    <string name="cd_paste_url">Paste URL from clipboard</string>
+    <string name="cd_start_download">Start download</string>
+    <string name="cd_open_settings">Open settings</string>
+    <string name="cd_check_updates">Check for updates</string>
+    <string name="cd_pause_download">Pause download</string>
+    <string name="cd_resume_download">Resume download</string>
+    <string name="cd_cancel_download">Cancel download</string>
+    <string name="cd_retry_download">Retry download</string>
+    <string name="cd_open_file">Open or play downloaded file</string>
+    <string name="cd_share_file">Share downloaded file</string>
+    <string name="cd_delete_item">Delete download entry</string>
+    <string name="cd_clear_url">Clear URL input</string>
+    <string name="cd_close_dialog">Close dialog</string>
+</resources>

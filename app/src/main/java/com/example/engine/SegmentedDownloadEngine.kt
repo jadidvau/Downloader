@@ -1,0 +1,759 @@
+package com.example.engine
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import com.example.data.DownloadEntity
+import com.example.data.DownloadRepository
+import com.example.data.DownloadStatus
+import com.example.data.FormatUtils
+import com.example.data.NetworkSource
+import com.example.data.QuantumPreferences
+import com.example.data.SegmentEntity
+import com.example.network.NetworkInterfaceManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.Request
+import okhttp3.Response
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+data class ProbeResult(
+    val finalUrl: String,
+    val fileName: String,
+    val mimeType: String,
+    val contentLength: Long,
+    val supportsRanges: Boolean,
+    val etag: String?,
+    val lastModified: String?
+)
+
+class SegmentedDownloadEngine(
+    context: Context,
+    private val repository: DownloadRepository,
+    private val networkManager: NetworkInterfaceManager,
+    private val preferences: QuantumPreferences
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val partsRootDir = File(appContext.filesDir, "quantum_parts").apply { mkdirs() }
+
+    private val activeJobs = ConcurrentHashMap<Long, Job>()
+    private val activeThreadCounters = ConcurrentHashMap<Long, AtomicInteger>()
+
+    private val _totalActiveThreads = MutableStateFlow(0)
+    val totalActiveThreads: StateFlow<Int> = _totalActiveThreads.asStateFlow()
+
+    private val _activeDownloadCount = MutableStateFlow(0)
+    val activeDownloadCount: StateFlow<Int> = _activeDownloadCount.asStateFlow()
+
+    var onEngineStateChanged: ((activeCount: Int, totalThreads: Int, totalSpeedBps: Long) -> Unit)? = null
+
+    fun isRunning(downloadId: Long): Boolean = activeJobs[downloadId]?.isActive == true
+
+    suspend fun enqueueDownload(url: String, customFileName: String? = null): Long {
+        val trimmedUrl = url.trim()
+        val initialName = customFileName?.takeIf { it.isNotBlank() }
+            ?: guessFileNameFromUrl(trimmedUrl)
+        val mime = guessMimeType(initialName)
+        val entity = DownloadEntity(
+            url = trimmedUrl,
+            finalUrl = trimmedUrl,
+            fileName = FormatUtils.sanitizeFileName(initialName),
+            mimeType = mime,
+            status = DownloadStatus.QUEUED.name,
+            threadCount = preferences.settings.value.maxThreads
+        )
+        val id = repository.insertDownload(entity)
+        startOrResume(id)
+        return id
+    }
+
+    fun startOrResume(downloadId: Long) {
+        if (activeJobs[downloadId]?.isActive == true) return
+        val job = scope.launch {
+            val threadCounter = AtomicInteger(0)
+            activeThreadCounters[downloadId] = threadCounter
+            updateCounters()
+            try {
+                executeDownload(downloadId, threadCounter)
+            } catch (_: CancellationException) {
+                // Status already set to PAUSED or CANCELLED by caller
+            } catch (e: Exception) {
+                repository.updateStatus(
+                    id = downloadId,
+                    status = DownloadStatus.FAILED,
+                    errorMessage = e.message?.take(180) ?: "Download failed"
+                )
+            } finally {
+                activeJobs.remove(downloadId)
+                activeThreadCounters.remove(downloadId)
+                updateCounters()
+            }
+        }
+        activeJobs[downloadId] = job
+        updateCounters()
+    }
+
+    fun pauseDownload(downloadId: Long) {
+        activeJobs.remove(downloadId)?.cancel()
+        scope.launch {
+            val current = repository.getDownload(downloadId)
+            if (current != null && current.downloadStatus.isActive) {
+                repository.updateStatus(downloadId, DownloadStatus.PAUSED)
+            }
+            updateCounters()
+        }
+    }
+
+    fun pauseAll() {
+        val ids = activeJobs.keys().toList()
+        ids.forEach { pauseDownload(it) }
+    }
+
+    fun resumeAll() {
+        scope.launch {
+            val active = repository.getActiveDownloads()
+            active.forEach { startOrResume(it.id) }
+        }
+    }
+
+    fun cancelDownload(downloadId: Long) {
+        activeJobs.remove(downloadId)?.cancel()
+        scope.launch {
+            repository.updateStatus(downloadId, DownloadStatus.CANCELLED)
+            cleanupParts(downloadId)
+            repository.saveSegments(downloadId, emptyList())
+            updateCounters()
+        }
+    }
+
+    fun deleteDownload(downloadId: Long, removeTempFiles: Boolean = true) {
+        activeJobs.remove(downloadId)?.cancel()
+        scope.launch {
+            if (removeTempFiles) {
+                cleanupParts(downloadId)
+            }
+            repository.deleteDownload(downloadId)
+            updateCounters()
+        }
+    }
+
+    private suspend fun executeDownload(downloadId: Long, threadCounter: AtomicInteger) {
+        var entity = repository.getDownload(downloadId) ?: return
+        if (!networkManager.hasEnabledBoundNetwork()) {
+            repository.updateStatus(
+                id = downloadId,
+                status = DownloadStatus.FAILED,
+                errorMessage = "No active network interface enabled"
+            )
+            return
+        }
+
+        val existingSegments = repository.getSegments(downloadId)
+        val hasResumableState = existingSegments.isNotEmpty() && entity.totalBytes > 0L
+
+        // Probe server if new download or missing metadata
+        val targetEntity = if (!hasResumableState) {
+            repository.updateStatus(downloadId, DownloadStatus.PROBING)
+            val probe = probeUrl(entity.url)
+            val updated = entity.copy(
+                finalUrl = probe.finalUrl,
+                fileName = FormatUtils.sanitizeFileName(probe.fileName),
+                mimeType = probe.mimeType,
+                totalBytes = probe.contentLength,
+                supportsRanges = probe.supportsRanges,
+                etag = probe.etag,
+                lastModified = probe.lastModified,
+                status = DownloadStatus.DOWNLOADING.name,
+                errorMessage = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            repository.updateDownload(updated)
+            updated
+        } else {
+            val updated = entity.copy(
+                status = DownloadStatus.DOWNLOADING.name,
+                errorMessage = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            repository.updateDownload(updated)
+            updated
+        }
+        entity = targetEntity
+
+        val dlDir = File(partsRootDir, "dl_$downloadId").apply { mkdirs() }
+        val maxThreads = preferences.settings.value.maxThreads.coerceIn(
+            QuantumPreferences.MIN_THREADS,
+            QuantumPreferences.MAX_THREADS
+        )
+
+        val segments = if (hasResumableState) {
+            // Reconcile DB byte offsets against actual bytes on disk for crash-safe resume
+            existingSegments.map { seg ->
+                val f = File(seg.tempFilePath)
+                val diskBytes = if (f.exists()) f.length() else 0L
+                val maxLen = seg.totalLength
+                val validBytes = if (maxLen > 0L) diskBytes.coerceAtMost(maxLen) else diskBytes
+                val complete = maxLen > 0L && validBytes == maxLen
+                seg.copy(downloadedBytes = validBytes, isComplete = complete)
+            }
+        } else {
+            buildSegments(entity, dlDir, maxThreads).also { created ->
+                repository.saveSegments(downloadId, created)
+                repository.updateDownload(
+                    entity.copy(
+                        threadCount = created.size,
+                        status = DownloadStatus.DOWNLOADING.name,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+
+        // Live progress counters for this download
+        val initialTotal = segments.sumOf { it.downloadedBytes }
+        val totalDownloaded = AtomicLong(initialTotal)
+        val wifiDownloaded = AtomicLong(entity.wifiBytes)
+        val mobileDownloaded = AtomicLong(entity.mobileBytes)
+        val totalWindow = AtomicLong(0L)
+        val wifiWindow = AtomicLong(0L)
+        val mobileWindow = AtomicLong(0L)
+
+        // Reporter coroutine flushes live speed & progress to Room every 350ms
+        val reporterJob = scope.launch {
+            var lastNs = System.nanoTime()
+            while (isActive) {
+                delay(350L)
+                val nowNs = System.nanoTime()
+                val dtSec = ((nowNs - lastNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                lastNs = nowNs
+
+                val speedBps = (totalWindow.getAndSet(0L) / dtSec).toLong()
+                val wifiSpeedBps = (wifiWindow.getAndSet(0L) / dtSec).toLong()
+                val mobileSpeedBps = (mobileWindow.getAndSet(0L) / dtSec).toLong()
+                val activeCount = threadCounter.get()
+
+                repository.updateProgress(
+                    id = downloadId,
+                    downloadedBytes = totalDownloaded.get(),
+                    wifiBytes = wifiDownloaded.get(),
+                    mobileBytes = mobileDownloaded.get(),
+                    speedBps = speedBps,
+                    wifiSpeedBps = wifiSpeedBps,
+                    mobileSpeedBps = mobileSpeedBps,
+                    activeThreads = activeCount
+                )
+                updateCounters()
+                onEngineStateChanged?.invoke(
+                    activeJobs.size,
+                    _totalActiveThreads.value,
+                    networkManager.telemetry.value.totalSpeedBytesPerSec
+                )
+            }
+        }
+
+        try {
+            coroutineScope {
+                val tasks = segments.filterNot { it.isComplete }.map { segment ->
+                    async(Dispatchers.IO) {
+                        downloadSegment(
+                            downloadId = downloadId,
+                            url = entity.finalUrl,
+                            segment = segment,
+                            supportsRanges = entity.supportsRanges && entity.totalBytes > 0L,
+                            threadCounter = threadCounter,
+                            onBytesRead = { source, bytes ->
+                                totalDownloaded.addAndGet(bytes)
+                                totalWindow.addAndGet(bytes)
+                                networkManager.recordBytes(source, bytes)
+                                when (source) {
+                                    NetworkSource.WIFI -> {
+                                        wifiDownloaded.addAndGet(bytes)
+                                        wifiWindow.addAndGet(bytes)
+                                    }
+                                    NetworkSource.MOBILE -> {
+                                        mobileDownloaded.addAndGet(bytes)
+                                        mobileWindow.addAndGet(bytes)
+                                    }
+                                    NetworkSource.DEFAULT -> {
+                                        if (networkManager.telemetry.value.wifiAvailable) {
+                                            wifiDownloaded.addAndGet(bytes)
+                                            wifiWindow.addAndGet(bytes)
+                                        } else {
+                                            mobileDownloaded.addAndGet(bytes)
+                                            mobileWindow.addAndGet(bytes)
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+                tasks.awaitAll()
+            }
+        } finally {
+            reporterJob.cancel()
+        }
+
+        // Byte-length integrity verification before merging into Downloads/
+        repository.updateStatus(downloadId, DownloadStatus.MERGING)
+        val mergedLength = segments.sumOf { File(it.tempFilePath).let { f -> if (f.exists()) f.length() else 0L } }
+        if (entity.totalBytes > 0L && mergedLength != entity.totalBytes) {
+            throw IOException(
+                "Integrity check failed: expected ${entity.totalBytes} bytes, got $mergedLength bytes"
+            )
+        }
+
+        val (savedPath, contentUri) = mergeSegmentsToDownloads(
+            fileName = entity.fileName,
+            mimeType = entity.mimeType,
+            segments = segments.sortedBy { it.segmentIndex }
+        )
+
+        repository.markCompleted(
+            id = downloadId,
+            totalBytes = mergedLength,
+            savedPath = savedPath,
+            contentUri = contentUri
+        )
+
+        cleanupParts(downloadId)
+        repository.saveSegments(downloadId, emptyList())
+        updateCounters()
+    }
+
+    private suspend fun downloadSegment(
+        downloadId: Long,
+        url: String,
+        segment: SegmentEntity,
+        supportsRanges: Boolean,
+        threadCounter: AtomicInteger,
+        onBytesRead: (NetworkSource, Long) -> Unit
+    ) {
+        val partFile = File(segment.tempFilePath)
+        partFile.parentFile?.mkdirs()
+
+        var downloaded = if (partFile.exists()) partFile.length() else 0L
+        val expectedLen = segment.totalLength
+        if (expectedLen > 0L && downloaded >= expectedLen) {
+            repository.updateSegmentProgress(
+                downloadId = downloadId,
+                segmentIndex = segment.segmentIndex,
+                downloadedBytes = expectedLen,
+                network = segment.networkSource,
+                isComplete = true,
+                speedBps = 0L
+            )
+            return
+        }
+
+        var attempt = 0
+        val maxAttempts = 6
+        var lastFailedSource: NetworkSource? = null
+        var lastError: Exception? = null
+
+        threadCounter.incrementAndGet()
+        updateCounters()
+        try {
+            while (attempt < maxAttempts) {
+                val bound = networkManager.selectClientForSegment(
+                    segmentIndex = segment.segmentIndex,
+                    preferAlternateFrom = lastFailedSource
+                )
+                try {
+                    val reqBuilder = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "QuantumDownloader/${com.example.BuildConfig.VERSION_NAME}")
+                        .header("Accept-Encoding", "identity")
+
+                    if (supportsRanges && segment.endByte >= segment.startByte) {
+                        val rangeStart = segment.startByte + downloaded
+                        reqBuilder.header("Range", "bytes=$rangeStart-${segment.endByte}")
+                    }
+
+                    bound.client.newCall(reqBuilder.build()).execute().use { response ->
+                        if (!response.isSuccessful && response.code != 206) {
+                            throw IOException("HTTP ${response.code} on segment ${segment.segmentIndex}")
+                        }
+                        // If server ignored Range header and sent 200 OK for a resumed segment, reset file
+                        val isPartial = response.code == 206
+                        if (supportsRanges && downloaded > 0L && !isPartial) {
+                            downloaded = 0L
+                        }
+
+                        val body = response.body ?: throw IOException("Empty response body")
+                        val append = supportsRanges && downloaded > 0L && isPartial
+                        val buffer = ByteArray(64 * 1024) // 64 KB uncapped high-throughput buffer
+                        var lastFlushTime = System.currentTimeMillis()
+                        var segWindowBytes = 0L
+                        var lastSpeedTimeNs = System.nanoTime()
+
+                        BufferedInputStream(body.byteStream(), 64 * 1024).use { input ->
+                            FileOutputStream(partFile, append).use { output ->
+                                while (true) {
+                                    if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                                        throw CancellationException("Segment cancelled")
+                                    }
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    val writeCount = if (expectedLen > 0L) {
+                                        minOf(read.toLong(), expectedLen - downloaded).toInt()
+                                    } else {
+                                        read
+                                    }
+                                    if (writeCount <= 0) break
+
+                                    output.write(buffer, 0, writeCount)
+                                    downloaded += writeCount
+                                    segWindowBytes += writeCount
+                                    onBytesRead(bound.source, writeCount.toLong())
+
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastFlushTime >= 300L) {
+                                        val nowNs = System.nanoTime()
+                                        val dtSec = ((nowNs - lastSpeedTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                                        val segSpeed = (segWindowBytes / dtSec).toLong()
+                                        segWindowBytes = 0L
+                                        lastSpeedTimeNs = nowNs
+                                        lastFlushTime = nowMs
+
+                                        repository.updateSegmentProgress(
+                                            downloadId = downloadId,
+                                            segmentIndex = segment.segmentIndex,
+                                            downloadedBytes = downloaded,
+                                            network = bound.source,
+                                            isComplete = false,
+                                            speedBps = segSpeed
+                                        )
+                                    }
+
+                                    if (expectedLen > 0L && downloaded >= expectedLen) break
+                                }
+                                output.flush()
+                            }
+                        }
+                    }
+
+                    if (expectedLen > 0L && downloaded < expectedLen) {
+                        throw IOException("Incomplete segment ${segment.segmentIndex}: $downloaded / $expectedLen")
+                    }
+
+                    repository.updateSegmentProgress(
+                        downloadId = downloadId,
+                        segmentIndex = segment.segmentIndex,
+                        downloadedBytes = downloaded,
+                        network = bound.source,
+                        isComplete = true,
+                        speedBps = 0L
+                    )
+                    return
+                } catch (ce: CancellationException) {
+                    // Persist exact offset on pause/cancel before propagating
+                    repository.updateSegmentProgress(
+                        downloadId = downloadId,
+                        segmentIndex = segment.segmentIndex,
+                        downloadedBytes = partFile.takeIf { it.exists() }?.length() ?: downloaded,
+                        network = bound.source,
+                        isComplete = false,
+                        speedBps = 0L
+                    )
+                    throw ce
+                } catch (e: Exception) {
+                    lastError = e
+                    lastFailedSource = bound.source
+                    attempt++
+                    downloaded = if (partFile.exists()) partFile.length() else 0L
+                    repository.updateSegmentProgress(
+                        downloadId = downloadId,
+                        segmentIndex = segment.segmentIndex,
+                        downloadedBytes = downloaded,
+                        network = bound.source,
+                        isComplete = false,
+                        speedBps = 0L
+                    )
+                    if (attempt < maxAttempts) {
+                        delay(350L * attempt)
+                    }
+                }
+            }
+            throw lastError ?: IOException("Segment ${segment.segmentIndex} failed after $maxAttempts attempts")
+        } finally {
+            threadCounter.decrementAndGet()
+            updateCounters()
+        }
+    }
+
+    private fun buildSegments(entity: DownloadEntity, dlDir: File, maxThreads: Int): List<SegmentEntity> {
+        val total = entity.totalBytes
+        if (!entity.supportsRanges || total <= 0L || total < MIN_MULTITHREAD_BYTES) {
+            return listOf(
+                SegmentEntity(
+                    downloadId = entity.id,
+                    segmentIndex = 0,
+                    startByte = 0L,
+                    endByte = if (total > 0L) total - 1L else -1L,
+                    downloadedBytes = 0L,
+                    assignedNetwork = NetworkSource.DEFAULT.name,
+                    isComplete = false,
+                    tempFilePath = File(dlDir, "part_0.bin").absolutePath
+                )
+            )
+        }
+
+        val maxBySize = (total / MIN_SEGMENT_BYTES).toInt().coerceAtLeast(1)
+        val threadCount = minOf(maxThreads, maxBySize).coerceIn(1, QuantumPreferences.MAX_THREADS)
+        val chunkSize = total / threadCount
+
+        return (0 until threadCount).map { index ->
+            val start = index * chunkSize
+            val end = if (index == threadCount - 1) total - 1L else ((index + 1) * chunkSize) - 1L
+            SegmentEntity(
+                downloadId = entity.id,
+                segmentIndex = index,
+                startByte = start,
+                endByte = end,
+                downloadedBytes = 0L,
+                assignedNetwork = if (networkManager.telemetry.value.isAggregating && index % 3 == 2) {
+                    NetworkSource.MOBILE.name
+                } else {
+                    NetworkSource.WIFI.name
+                },
+                isComplete = false,
+                tempFilePath = File(dlDir, "part_$index.bin").absolutePath
+            )
+        }
+    }
+
+    private fun probeUrl(rawUrl: String): ProbeResult {
+        val client = networkManager.getProbeClient().client
+
+        // Try HEAD first
+        val headResult = runCatching {
+            val headReq = Request.Builder()
+                .url(rawUrl)
+                .head()
+                .header("User-Agent", "QuantumDownloader/${com.example.BuildConfig.VERSION_NAME}")
+                .build()
+            client.newCall(headReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    parseProbeResponse(resp, isRangeGet = false)
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+
+        if (headResult != null && headResult.contentLength > 0L && headResult.supportsRanges) {
+            return headResult
+        }
+
+        // Fallback: GET with Range: bytes=0-0 (works on CDNs that block HEAD or hide Accept-Ranges)
+        val rangeReq = Request.Builder()
+            .url(headResult?.finalUrl ?: rawUrl)
+            .get()
+            .header("User-Agent", "QuantumDownloader/${com.example.BuildConfig.VERSION_NAME}")
+            .header("Range", "bytes=0-0")
+            .header("Accept-Encoding", "identity")
+            .build()
+
+        return client.newCall(rangeReq).execute().use { resp ->
+            if (!resp.isSuccessful && resp.code != 206) {
+                throw IOException("Server returned HTTP ${resp.code}")
+            }
+            parseProbeResponse(resp, isRangeGet = true)
+        }
+    }
+
+    private fun parseProbeResponse(response: Response, isRangeGet: Boolean): ProbeResult {
+        val finalUrl = response.request.url.toString()
+        val acceptRanges = response.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
+        val contentRange = response.header("Content-Range")
+        val contentLength = if (contentRange != null && contentRange.contains('/')) {
+            contentRange.substringAfter('/').trim().toLongOrNull() ?: -1L
+        } else {
+            response.header("Content-Length")?.toLongOrNull() ?: -1L
+        }
+        val supportsRanges = acceptRanges || response.code == 206 || (isRangeGet && contentRange != null)
+        val rawMime = response.header("Content-Type")?.substringBefore(';')?.trim()
+        val fileName = extractFileName(response.header("Content-Disposition"), finalUrl, rawMime)
+        val mime = rawMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: guessMimeType(fileName)
+
+        return ProbeResult(
+            finalUrl = finalUrl,
+            fileName = fileName,
+            mimeType = mime,
+            contentLength = contentLength,
+            supportsRanges = supportsRanges,
+            etag = response.header("ETag"),
+            lastModified = response.header("Last-Modified")
+        )
+    }
+
+    private fun mergeSegmentsToDownloads(
+        fileName: String,
+        mimeType: String,
+        segments: List<SegmentEntity>
+    ): Pair<String?, String?> {
+        val uniqueName = FormatUtils.sanitizeFileName(fileName)
+        val mergeBuffer = ByteArray(1024 * 1024) // 1 MB sequential merge buffer
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, uniqueName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = appContext.contentResolver
+            val itemUri: Uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("Unable to create entry in Downloads/")
+
+            try {
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    BufferedOutputStream(out, 1024 * 1024).use { bos ->
+                        for (seg in segments) {
+                            FileInputStream(File(seg.tempFilePath)).use { fis ->
+                                BufferedInputStream(fis, 1024 * 1024).use { bis ->
+                                    while (true) {
+                                        val read = bis.read(mergeBuffer)
+                                        if (read == -1) break
+                                        bos.write(mergeBuffer, 0, read)
+                                    }
+                                }
+                            }
+                        }
+                        bos.flush()
+                    }
+                } ?: throw IOException("Unable to open Downloads output stream")
+
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(itemUri, values, null, null)
+                Pair("${Environment.DIRECTORY_DOWNLOADS}/$uniqueName", itemUri.toString())
+            } catch (e: Exception) {
+                resolver.delete(itemUri, null, null)
+                throw e
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val targetDir = if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+                publicDir
+            } else {
+                appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir
+            }
+            val outFile = createUniqueFile(targetDir, uniqueName)
+            BufferedOutputStream(FileOutputStream(outFile), 1024 * 1024).use { bos ->
+                for (seg in segments) {
+                    FileInputStream(File(seg.tempFilePath)).use { fis ->
+                        BufferedInputStream(fis, 1024 * 1024).use { bis ->
+                            while (true) {
+                                val read = bis.read(mergeBuffer)
+                                if (read == -1) break
+                                bos.write(mergeBuffer, 0, read)
+                            }
+                        }
+                    }
+                }
+                bos.flush()
+            }
+            Pair(outFile.absolutePath, null)
+        }
+    }
+
+    private fun createUniqueFile(dir: File, name: String): File {
+        var candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "${base}_($counter)$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    private fun extractFileName(contentDisposition: String?, finalUrl: String, mimeType: String?): String {
+        if (!contentDisposition.isNullOrBlank()) {
+            val utf8Match = Regex("filename\\*\\s*=\\s*UTF-8''([^;]+)", RegexOption.IGNORE_CASE)
+                .find(contentDisposition)
+            if (utf8Match != null) {
+                val decoded = runCatching { URLDecoder.decode(utf8Match.groupValues[1], "UTF-8") }.getOrNull()
+                if (!decoded.isNullOrBlank()) return decoded
+            }
+            val plainMatch = Regex("filename\\s*=\\s*\"?([^\";]+)\"?", RegexOption.IGNORE_CASE)
+                .find(contentDisposition)
+            if (plainMatch != null) {
+                val candidate = plainMatch.groupValues[1].trim()
+                if (candidate.isNotBlank()) return candidate
+            }
+        }
+
+        val urlName = guessFileNameFromUrl(finalUrl)
+        if (urlName.contains('.')) return urlName
+        val ext = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+        return if (!ext.isNullOrBlank()) "$urlName.$ext" else urlName
+    }
+
+    private fun guessFileNameFromUrl(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#').trimEnd('/')
+        val segment = path.substringAfterLast('/')
+        val decoded = runCatching { URLDecoder.decode(segment, "UTF-8") }.getOrDefault(segment)
+        return decoded.takeIf { it.isNotBlank() && !it.startsWith("http") }
+            ?: "quantum_file_${System.currentTimeMillis()}"
+    }
+
+    private fun guessMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isBlank()) return "application/octet-stream"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    private fun cleanupParts(downloadId: Long) {
+        val dir = File(partsRootDir, "dl_$downloadId")
+        if (dir.exists()) {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun updateCounters() {
+        val totalThreads = activeThreadCounters.values.sumOf { it.get() }
+        val activeCount = activeJobs.count { it.value.isActive }
+        _totalActiveThreads.value = totalThreads
+        _activeDownloadCount.value = activeCount
+    }
+
+    companion object {
+        private const val MIN_MULTITHREAD_BYTES = 512L * 1024L // 512 KB
+        private const val MIN_SEGMENT_BYTES = 256L * 1024L    // 256 KB
+    }
+}

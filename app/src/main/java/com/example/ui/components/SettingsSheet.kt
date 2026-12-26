@@ -1,0 +1,336 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
+import com.example.data.QuantumPreferences
+import com.example.data.QuantumSettings
+import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.ElectricVioletSoft
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumObsidian
+import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumTextMuted
+import com.example.ui.theme.QuantumTextPrimary
+import com.example.ui.theme.QuantumTextSecondary
+import com.example.updater.UpdateUiState
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QuantumSettingsSheet(
+    settings: QuantumSettings,
+    updateState: UpdateUiState,
+    onWifiToggle: (Boolean) -> Unit,
+    onMobileToggle: (Boolean) -> Unit,
+    onMaxThreadsChange: (Int) -> Unit,
+    onAutoCheckToggle: (Boolean) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = QuantumSurface,
+        contentColor = QuantumTextPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            Text(
+                text = "Engine & Updates",
+                style = MaterialTheme.typography.headlineSmall,
+                color = QuantumTextPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Uncapped multi-threaded transport & GitHub Releases auto-updater",
+                style = MaterialTheme.typography.bodyMedium,
+                color = QuantumTextSecondary
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Thread slider card
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(QuantumObsidian)
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
+                    .padding(16.dp)
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = ElectricVioletSoft,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Parallel Range Threads",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = QuantumTextPrimary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ElectricViolet.copy(alpha = 0.2f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${settings.maxThreads}x",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ElectricVioletSoft
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Slider(
+                        value = settings.maxThreads.toFloat(),
+                        onValueChange = { onMaxThreadsChange(it.roundToInt()) },
+                        valueRange = QuantumPreferences.MIN_THREADS.toFloat()..QuantumPreferences.MAX_THREADS.toFloat(),
+                        steps = 27,
+                        modifier = Modifier.testTag("max_threads_slider"),
+                        colors = SliderDefaults.colors(
+                            thumbColor = ElectricVioletSoft,
+                            activeTrackColor = ElectricViolet,
+                            inactiveTrackColor = Color(0xFF222C3E)
+                        )
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("4 threads", style = MaterialTheme.typography.labelSmall, color = QuantumTextMuted)
+                        Text("Zero speed cap", style = MaterialTheme.typography.labelSmall, color = NeonEmerald)
+                        Text("32 threads", style = MaterialTheme.typography.labelSmall, color = QuantumTextMuted)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            SettingsSwitchRow(
+                icon = Icons.Rounded.Wifi,
+                accent = NeonCyan,
+                title = "Wi-Fi Acceleration",
+                subtitle = "Bind dedicated OkHttp socket to TRANSPORT_WIFI",
+                checked = settings.wifiEnabled,
+                onCheckedChange = onWifiToggle,
+                testTag = "settings_wifi_switch"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsSwitchRow(
+                icon = Icons.Rounded.SignalCellularAlt,
+                accent = NeonEmerald,
+                title = "Mobile Data Aggregation",
+                subtitle = "Parallelize segments over TRANSPORT_CELLULAR",
+                checked = settings.mobileEnabled,
+                onCheckedChange = onMobileToggle,
+                testTag = "settings_mobile_switch"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsSwitchRow(
+                icon = Icons.Rounded.SystemUpdate,
+                accent = ElectricVioletSoft,
+                title = "Auto-Check on Launch",
+                subtitle = "Check GitHub Releases automatically for new builds",
+                checked = settings.autoCheckUpdates,
+                onCheckedChange = onAutoCheckToggle,
+                testTag = "settings_autocheck_switch"
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(color = QuantumBorder)
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Version & Repository metadata card
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Code,
+                        contentDescription = null,
+                        tint = QuantumTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = QuantumTextPrimary
+                        )
+                        Text(
+                            text = BuildConfig.GITHUB_REPO.ifBlank { "Repo auto-bound on GitHub Actions CI" },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp
+                            ),
+                            color = QuantumTextMuted
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            val isChecking = updateState is UpdateUiState.Checking
+            Button(
+                onClick = onCheckForUpdates,
+                enabled = !isChecking,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ElectricViolet,
+                    contentColor = QuantumTextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("check_for_updates_button")
+            ) {
+                if (isChecking) {
+                    CircularProgressIndicator(
+                        color = QuantumTextPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Checking GitHub Releases...")
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Check for Updates", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(QuantumObsidian)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (checked) accent else QuantumTextMuted,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = QuantumTextPrimary
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
+                    color = QuantumTextMuted
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFF07090D),
+                checkedTrackColor = accent,
+                uncheckedThumbColor = QuantumTextMuted,
+                uncheckedTrackColor = Color(0xFF1E2636),
+                uncheckedBorderColor = QuantumBorder
+            )
+        )
+    }
+}

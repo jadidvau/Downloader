@@ -1,0 +1,716 @@
+package com.example.ui
+
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.R
+import com.example.data.DownloadEntity
+import com.example.data.DownloadStatus
+import com.example.ui.components.ActiveDownloadCard
+import com.example.ui.components.CompletedDownloadCard
+import com.example.ui.components.NetworkInterfaceCard
+import com.example.ui.components.QuantumSettingsSheet
+import com.example.ui.components.QuantumSpeedGauge
+import com.example.ui.components.UpdateDialog
+import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.ElectricVioletSoft
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumObsidian
+import com.example.ui.theme.QuantumObsidianDeep
+import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumTextMuted
+import com.example.ui.theme.QuantumTextPrimary
+import com.example.ui.theme.QuantumTextSecondary
+import com.example.updater.UpdateUiState
+
+@Composable
+fun QuantumDashboardScreen(
+    viewModel: QuantumViewModel
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    val hasUpdateBadge = updateState is UpdateUiState.Available ||
+        updateState is UpdateUiState.ReadyToInstall ||
+        updateState is UpdateUiState.PermissionRequired
+
+    Scaffold(
+        containerColor = QuantumObsidian,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = Color(0xFF1E2638),
+                    contentColor = QuantumTextPrimary,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
+        }
+    ) { innerPadding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    // Subtle deep obsidian atmosphere with ambient neon radial glows
+                    drawRect(color = QuantumObsidian)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ElectricViolet.copy(alpha = 0.14f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.08f),
+                            radius = size.width * 0.85f
+                        ),
+                        radius = size.width * 0.85f,
+                        center = Offset(size.width * 0.5f, size.height * 0.08f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(NeonCyan.copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * 0.05f, size.height * 0.45f),
+                            radius = size.width * 0.6f
+                        ),
+                        radius = size.width * 0.6f,
+                        center = Offset(size.width * 0.05f, size.height * 0.45f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(NeonEmerald.copy(alpha = 0.06f), Color.Transparent),
+                            center = Offset(size.width * 0.95f, size.height * 0.52f),
+                            radius = size.width * 0.55f
+                        ),
+                        radius = size.width * 0.55f,
+                        center = Offset(size.width * 0.95f, size.height * 0.52f)
+                    )
+                }
+                .padding(innerPadding)
+        ) {
+            val isWide = maxWidth >= 700.dp
+
+            val onPasteClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                if (!pasted.isNullOrBlank()) {
+                    viewModel.onUrlChanged(pasted)
+                }
+            }
+            val onStartClick = {
+                keyboard?.hide()
+                viewModel.startDownloadFromInput()
+            }
+
+            if (isWide) {
+                // Canonical tablet/foldable two-pane layout
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        item {
+                            QuantumTopBar(
+                                hasUpdateBadge = hasUpdateBadge,
+                                onUpdateClick = viewModel::checkForUpdatesManually,
+                                onSettingsClick = { viewModel.setSettingsVisible(true) }
+                            )
+                        }
+                        item {
+                            TelemetrySection(
+                                state = state,
+                                onWifiToggle = viewModel::setWifiEnabled,
+                                onMobileToggle = viewModel::setMobileEnabled
+                            )
+                        }
+                        item {
+                            UrlInputCard(
+                                url = state.urlInput,
+                                onUrlChange = viewModel::onUrlChanged,
+                                onPaste = onPasteClick,
+                                onClear = { viewModel.onUrlChanged("") },
+                                onStart = onStartClick
+                            )
+                        }
+                    }
+
+                    DownloadsListPane(
+                        state = state,
+                        viewModel = viewModel,
+                        modifier = Modifier.weight(1.1f)
+                    )
+                }
+            } else {
+                // Compact portrait phone layout
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item {
+                        QuantumTopBar(
+                            hasUpdateBadge = hasUpdateBadge,
+                            onUpdateClick = viewModel::checkForUpdatesManually,
+                            onSettingsClick = { viewModel.setSettingsVisible(true) }
+                        )
+                    }
+                    item {
+                        TelemetrySection(
+                            state = state,
+                            onWifiToggle = viewModel::setWifiEnabled,
+                            onMobileToggle = viewModel::setMobileEnabled
+                        )
+                    }
+                    item {
+                        UrlInputCard(
+                            url = state.urlInput,
+                            onUrlChange = viewModel::onUrlChanged,
+                            onPaste = onPasteClick,
+                            onClear = { viewModel.onUrlChanged("") },
+                            onStart = onStartClick
+                        )
+                    }
+                    item {
+                        FilterTabBar(
+                            selected = state.selectedFilter,
+                            allCount = state.downloads.size,
+                            activeCount = state.activeDownloads.size,
+                            doneCount = state.completedDownloads.size,
+                            onSelect = viewModel::onFilterSelected
+                        )
+                    }
+
+                    val listItems = state.filteredDownloads
+                    if (listItems.isEmpty()) {
+                        item {
+                            EmptyDownloadsState(filter = state.selectedFilter)
+                        }
+                    } else {
+                        items(
+                            items = listItems,
+                            key = { it.id }
+                        ) { item ->
+                            DownloadRowItem(item = item, state = state, viewModel = viewModel)
+                        }
+                    }
+
+                    item { Spacer(modifier = Modifier.height(18.dp)) }
+                }
+            }
+        }
+    }
+
+    if (state.showSettings) {
+        QuantumSettingsSheet(
+            settings = state.settings,
+            updateState = updateState,
+            onWifiToggle = viewModel::setWifiEnabled,
+            onMobileToggle = viewModel::setMobileEnabled,
+            onMaxThreadsChange = viewModel::setMaxThreads,
+            onAutoCheckToggle = viewModel::setAutoCheckUpdates,
+            onCheckForUpdates = viewModel::checkForUpdatesManually,
+            onDismiss = { viewModel.setSettingsVisible(false) }
+        )
+    }
+
+    UpdateDialog(
+        state = updateState,
+        onUpdateNow = viewModel::downloadAndInstallUpdate,
+        onGrantPermission = viewModel::openInstallPermissionSettings,
+        onInstallNow = viewModel::launchInstaller,
+        onDismiss = viewModel::dismissUpdateDialog
+    )
+}
+
+@Composable
+private fun DownloadsListPane(
+    state: DashboardUiState,
+    viewModel: QuantumViewModel,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            FilterTabBar(
+                selected = state.selectedFilter,
+                allCount = state.downloads.size,
+                activeCount = state.activeDownloads.size,
+                doneCount = state.completedDownloads.size,
+                onSelect = viewModel::onFilterSelected
+            )
+        }
+        val listItems = state.filteredDownloads
+        if (listItems.isEmpty()) {
+            item { EmptyDownloadsState(filter = state.selectedFilter) }
+        } else {
+            items(items = listItems, key = { it.id }) { item ->
+                DownloadRowItem(item = item, state = state, viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadRowItem(
+    item: DownloadEntity,
+    state: DashboardUiState,
+    viewModel: QuantumViewModel
+) {
+    if (item.downloadStatus == DownloadStatus.COMPLETED) {
+        CompletedDownloadCard(
+            item = item,
+            onOpen = { viewModel.openDownloadedFile(item) },
+            onShare = { viewModel.shareDownloadedFile(item) },
+            onDelete = { viewModel.deleteDownload(item.id) }
+        )
+    } else {
+        ActiveDownloadCard(
+            item = item,
+            segments = state.segmentsByDownload[item.id].orEmpty(),
+            onPause = { viewModel.pauseDownload(item.id) },
+            onResume = { viewModel.resumeDownload(item.id) },
+            onCancel = { viewModel.cancelDownload(item.id) },
+            onDelete = { viewModel.deleteDownload(item.id) }
+        )
+    }
+}
+
+@Composable
+private fun QuantumTopBar(
+    hasUpdateBadge: Boolean,
+    onUpdateClick: () -> Unit,
+    onSettingsClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(NeonCyan.copy(alpha = 0.25f), ElectricViolet.copy(alpha = 0.45f))
+                        )
+                    )
+                    .border(1.dp, ElectricViolet.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = QuantumTextPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = "QUANTUM",
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        letterSpacing = 1.6.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = QuantumTextPrimary
+                )
+                Text(
+                    text = "MULTI-THREADED • v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 0.8.sp
+                    ),
+                    color = NeonCyan
+                )
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(contentAlignment = Alignment.TopEnd) {
+                IconButton(
+                    onClick = onUpdateClick,
+                    modifier = Modifier.testTag("top_check_updates_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = stringResource(R.string.cd_check_updates),
+                        tint = if (hasUpdateBadge) NeonEmerald else QuantumTextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                if (hasUpdateBadge) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 10.dp, end = 10.dp)
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(NeonEmerald)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onSettingsClick,
+                modifier = Modifier.testTag("top_settings_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = stringResource(R.string.cd_open_settings),
+                    tint = QuantumTextSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetrySection(
+    state: DashboardUiState,
+    onWifiToggle: (Boolean) -> Unit,
+    onMobileToggle: (Boolean) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        QuantumSpeedGauge(
+            totalSpeedBps = state.telemetry.totalSpeedBytesPerSec,
+            wifiSpeedBps = state.telemetry.wifiSpeedBytesPerSec,
+            mobileSpeedBps = state.telemetry.mobileSpeedBytesPerSec,
+            peakSpeedBps = state.telemetry.peakSpeedBytesPerSec,
+            activeThreads = state.activeThreads,
+            maxThreads = state.settings.maxThreads,
+            isAggregating = state.telemetry.isAggregating
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NetworkInterfaceCard(
+                title = "Wi-Fi",
+                icon = Icons.Rounded.Wifi,
+                accent = NeonCyan,
+                speedBps = state.telemetry.wifiSpeedBytesPerSec,
+                linkMbps = state.telemetry.wifiLinkDownMbps,
+                sessionBytes = state.telemetry.wifiSessionBytes,
+                available = state.telemetry.wifiAvailable,
+                enabled = state.settings.wifiEnabled,
+                onToggle = onWifiToggle,
+                testTag = "wifi_toggle_switch",
+                toggleContentDescription = stringResource(R.string.cd_wifi_toggle),
+                modifier = Modifier.weight(1f)
+            )
+            NetworkInterfaceCard(
+                title = "Mobile Data",
+                icon = Icons.Rounded.SignalCellularAlt,
+                accent = NeonEmerald,
+                speedBps = state.telemetry.mobileSpeedBytesPerSec,
+                linkMbps = state.telemetry.mobileLinkDownMbps,
+                sessionBytes = state.telemetry.mobileSessionBytes,
+                available = state.telemetry.mobileAvailable,
+                enabled = state.settings.mobileEnabled,
+                onToggle = onMobileToggle,
+                testTag = "mobile_toggle_switch",
+                toggleContentDescription = stringResource(R.string.cd_mobile_toggle),
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun UrlInputCard(
+    url: String,
+    onUrlChange: (String) -> Unit,
+    onPaste: () -> Unit,
+    onClear: () -> Unit,
+    onStart: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(QuantumSurface)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(20.dp))
+            .padding(14.dp)
+    ) {
+        OutlinedTextField(
+            value = url,
+            onValueChange = onUrlChange,
+            placeholder = {
+                Text(
+                    text = "Paste direct video or file URL (https://...)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = QuantumTextMuted
+                )
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                imeAction = ImeAction.Go
+            ),
+            keyboardActions = KeyboardActions(onGo = { onStart() }),
+            trailingIcon = {
+                if (url.isNotEmpty()) {
+                    IconButton(
+                        onClick = onClear,
+                        modifier = Modifier.testTag("clear_url_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cd_clear_url),
+                            tint = QuantumTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onPaste,
+                        modifier = Modifier.testTag("paste_url_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentPaste,
+                            contentDescription = stringResource(R.string.cd_paste_url),
+                            tint = NeonCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = QuantumObsidianDeep,
+                unfocusedContainerColor = QuantumObsidianDeep,
+                focusedBorderColor = ElectricViolet,
+                unfocusedBorderColor = QuantumBorder,
+                focusedTextColor = QuantumTextPrimary,
+                unfocusedTextColor = QuantumTextPrimary,
+                cursorColor = NeonCyan
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("url_input_field")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = onStart,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ElectricViolet,
+                    contentColor = QuantumTextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("start_download_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = stringResource(R.string.cd_start_download),
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Quantum Download",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterTabBar(
+    selected: DownloadFilter,
+    allCount: Int,
+    activeCount: Int,
+    doneCount: Int,
+    onSelect: (DownloadFilter) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(QuantumSurface)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(14.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        DownloadFilter.entries.forEach { filter ->
+            val count = when (filter) {
+                DownloadFilter.ALL -> allCount
+                DownloadFilter.ACTIVE -> activeCount
+                DownloadFilter.COMPLETED -> doneCount
+            }
+            val isSelected = selected == filter
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(
+                        if (isSelected) ElectricViolet.copy(alpha = 0.24f) else Color.Transparent
+                    )
+                    .border(
+                        width = if (isSelected) 1.dp else 0.dp,
+                        color = if (isSelected) ElectricViolet.copy(alpha = 0.65f) else Color.Transparent,
+                        shape = RoundedCornerShape(11.dp)
+                    )
+                    .clickable { onSelect(filter) }
+                    .testTag("filter_tab_${filter.name.lowercase()}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${filter.label} ($count)",
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                    color = if (isSelected) ElectricVioletSoft else QuantumTextSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyDownloadsState(filter: DownloadFilter) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(QuantumSurface.copy(alpha = 0.7f))
+            .border(1.dp, QuantumBorder, RoundedCornerShape(20.dp))
+            .padding(vertical = 36.dp, horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(ElectricViolet.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Inbox,
+                contentDescription = null,
+                tint = ElectricVioletSoft,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = when (filter) {
+                DownloadFilter.ALL -> "No Downloads Yet"
+                DownloadFilter.ACTIVE -> "No Active Downloads"
+                DownloadFilter.COMPLETED -> "No Completed Files"
+            },
+            style = MaterialTheme.typography.titleMedium,
+            color = QuantumTextPrimary
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Paste any direct non-DRM HTTP/HTTPS video or file link above to launch up to 32 parallel threads across Wi-Fi & Mobile Data.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = QuantumTextMuted
+        )
+    }
+}
