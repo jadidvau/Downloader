@@ -28,4 +28,9 @@
     <string name="cd_browser_forward">Navigate forward</string>
     <string name="cd_browser_reload">Reload page</string>
     <string name="cd_browser_home">Go to Google home</string>
+    <string name="cd_about_developer">About Developer</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="cd_open_profile_link">Open profile link</string>
+    <string name="cd_expand_publications">Expand publications</string>
+    <string name="cd_collapse_publications">Collapse publications</string>
 </resources>

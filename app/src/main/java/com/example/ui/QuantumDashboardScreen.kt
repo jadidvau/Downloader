@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -110,6 +111,7 @@ fun QuantumDashboardScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val pendingBrowserUrl by viewModel.pendingBrowserUrl.collectAsStateWithLifecycle()
+    val showDeveloperInfo by viewModel.showDeveloperInfo.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -148,11 +150,13 @@ fun QuantumDashboardScreen(
             }
         },
         bottomBar = {
-            QuantumBottomNavBar(
-                selectedTab = selectedTab,
-                activeDownloadCount = state.runningDownloadsCount,
-                onSelectTab = viewModel::selectTab
-            )
+            if (!showDeveloperInfo) {
+                QuantumBottomNavBar(
+                    selectedTab = selectedTab,
+                    activeDownloadCount = state.runningDownloadsCount,
+                    onSelectTab = viewModel::selectTab
+                )
+            }
         }
     ) { innerPadding ->
         Box(
@@ -227,6 +231,7 @@ fun QuantumDashboardScreen(
                             item {
                                 QuantumTopBar(
                                     hasUpdateBadge = hasUpdateBadge,
+                                    onAboutClick = { viewModel.setDeveloperInfoVisible(true) },
                                     onUpdateClick = viewModel::checkForUpdatesManually,
                                     onSettingsClick = { viewModel.setSettingsVisible(true) }
                                 )
@@ -264,6 +269,7 @@ fun QuantumDashboardScreen(
                         item {
                             QuantumTopBar(
                                 hasUpdateBadge = hasUpdateBadge,
+                                onAboutClick = { viewModel.setDeveloperInfoVisible(true) },
                                 onUpdateClick = viewModel::checkForUpdatesManually,
                                 onSettingsClick = { viewModel.setSettingsVisible(true) }
                             )
@@ -331,6 +337,18 @@ fun QuantumDashboardScreen(
                     )
                 }
             }
+            // About Developer Full-Screen View
+            if (showDeveloperInfo) {
+                DeveloperInfoScreen(
+                    updateState = updateState,
+                    onBack = { viewModel.setDeveloperInfoVisible(false) },
+                    onOpenLink = viewModel::openProfileLink,
+                    onCheckForUpdates = viewModel::checkForUpdatesManually,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(2f)
+                )
+            }
         }
     }
 
@@ -343,6 +361,10 @@ fun QuantumDashboardScreen(
             onMaxThreadsChange = viewModel::setMaxThreads,
             onAutoCheckToggle = viewModel::setAutoCheckUpdates,
             onCheckForUpdates = viewModel::checkForUpdatesManually,
+            onOpenDeveloperInfo = {
+                viewModel.setSettingsVisible(false)
+                viewModel.setDeveloperInfoVisible(true)
+            },
             onDismiss = { viewModel.setSettingsVisible(false) }
         )
     }
@@ -510,6 +532,7 @@ private fun DownloadRowItem(
 @Composable
 private fun QuantumTopBar(
     hasUpdateBadge: Boolean,
+    onAboutClick: () -> Unit,
     onUpdateClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
@@ -563,6 +586,17 @@ private fun QuantumTopBar(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onAboutClick,
+                modifier = Modifier.testTag("top_about_developer_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = stringResource(R.string.cd_about_developer),
+                    tint = NeonCyan,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
             Box(contentAlignment = Alignment.TopEnd) {
                 IconButton(
                     onClick = onUpdateClick,

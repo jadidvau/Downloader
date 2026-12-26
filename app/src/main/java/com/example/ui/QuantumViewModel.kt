@@ -78,11 +78,14 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     private val _urlInput = MutableStateFlow("")
     private val _selectedFilter = MutableStateFlow(DownloadFilter.ALL)
     private val _showSettings = MutableStateFlow(false)
+    private val _showDeveloperInfo = MutableStateFlow(false)
     private val _selectedTab = MutableStateFlow(AppTab.DOWNLOADS)
     private val _pendingBrowserUrl = MutableStateFlow<String?>(null)
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
+
+    val showDeveloperInfo: StateFlow<Boolean> = _showDeveloperInfo.asStateFlow()
 
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
     val pendingBrowserUrl: StateFlow<String?> = _pendingBrowserUrl.asStateFlow()
@@ -166,6 +169,26 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
 
     fun setSettingsVisible(visible: Boolean) {
         _showSettings.value = visible
+    }
+
+    fun setDeveloperInfoVisible(visible: Boolean) {
+        _showDeveloperInfo.value = visible
+    }
+
+    fun openProfileLink(url: String, label: String) {
+        if (url.isBlank()) {
+            _events.tryEmit("$label URL will auto-populate when built by GitHub Actions")
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { app.startActivity(intent) }
+            .onFailure {
+                // Fallback seamlessly to the built-in Quantum Browser
+                _showDeveloperInfo.value = false
+                openInBrowser(url, "Opening $label in Quantum Browser")
+            }
     }
 
     fun setWifiEnabled(enabled: Boolean) {
