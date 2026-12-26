@@ -36,4 +36,7 @@
     <string name="cd_grab_video">Grab video formats from this page</string>
     <string name="cd_close_quality_picker">Close quality picker</string>
     <string name="cd_update_video_engine">Update video engine</string>
+    <string name="cd_toggle_ad_shield">Toggle ad and redirect shield</string>
+    <string name="cd_dismiss_blocked_redirect">Dismiss blocked redirect notice</string>
+    <string name="cd_allow_redirect">Allow blocked redirect</string>
 </resources>
