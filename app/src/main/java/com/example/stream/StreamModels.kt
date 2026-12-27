@@ -92,7 +92,8 @@ data class StreamPlaybackRequest(
     val item: StreamItem,
     val resolvedUrl: String,
     val streamType: StreamType,
-    val initialPositionMs: Long = 0L
+    val initialPositionMs: Long = 0L,
+    val headers: Map<String, String> = emptyMap()
 )
 
 @Immutable
@@ -138,7 +139,8 @@ data class ResolvedAddonStream(
     val url: String,
     val streamType: StreamType,
     val qualityLabel: String = "HD",
-    val isExternal: Boolean = false
+    val isExternal: Boolean = false,
+    val headers: Map<String, String> = emptyMap()
 )
 
 @Immutable

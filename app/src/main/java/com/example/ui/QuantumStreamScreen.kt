@@ -95,7 +95,7 @@ import com.example.ui.stream.rememberStreamShimmerBrush
 @Composable
 fun QuantumStreamScreen(
     streamViewModel: StreamViewModel,
-    onPlayStream: (item: StreamItem, resolvedUrl: String, streamType: StreamType, initialPositionMs: Long) -> Unit,
+    onPlayStream: (item: StreamItem, resolvedUrl: String, streamType: StreamType, initialPositionMs: Long, headers: Map<String, String>) -> Unit,
     onDownloadOffline: (item: StreamItem, resolvedUrl: String) -> Unit,
     onShareStream: (item: StreamItem, url: String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -125,27 +125,33 @@ fun QuantumStreamScreen(
         streamViewModel.clearDetailContext()
     }
 
-    val safeLaunchPlayer: (StreamItem, String, StreamType, Long) -> Unit = { item, url, type, resumePos ->
-        val invalidReason = StreamCacheProvider.validatePlayableUrlReason(url)
-        if (invalidReason != null) {
-            missingSourceItem = item
-            missingSourceReason = invalidReason
-        } else {
-            closeDetail()
-            onPlayStream(item, url, type, resumePos)
+    val safeLaunchPlayer: (StreamItem, String, StreamType, Long, Map<String, String>) -> Unit =
+        { item, url, type, resumePos, headers ->
+            val invalidReason = StreamCacheProvider.validatePlayableUrlReason(url)
+            if (invalidReason != null) {
+                missingSourceItem = item
+                missingSourceReason = invalidReason
+            } else {
+                closeDetail()
+                onPlayStream(item, url, type, resumePos, headers)
+            }
         }
-    }
 
-    val playItem: (StreamItem, Long) -> Unit = { item, resumePos ->
+    val playItemWithFreshCheck: (StreamItem, Long, Boolean) -> Unit = { item, resumePos, forceFresh ->
         streamViewModel.resolveStream(
             item = item,
+            forceFreshAddonLookup = forceFresh,
             onNoDirectStream = { fallbackItem ->
                 missingSourceItem = fallbackItem
                 missingSourceReason = null
             }
-        ) { url, type ->
-            safeLaunchPlayer(item, url, type, resumePos)
+        ) { url, type, headers ->
+            safeLaunchPlayer(item, url, type, resumePos, headers)
         }
+    }
+
+    val playItem: (StreamItem, Long) -> Unit = { item, resumePos ->
+        playItemWithFreshCheck(item, resumePos, false)
     }
 
     Box(
@@ -253,7 +259,7 @@ fun QuantumStreamScreen(
                             onOpenSettings = onOpenSettings,
                             onCheckForUpdates = onCheckForUpdates,
                             onSelectItem = openDetail,
-                            onPlayProgress = { progress -> playItem(progress.item, progress.positionMs) }
+                            onPlayProgress = { progress -> playItemWithFreshCheck(progress.item, progress.positionMs, true) }
                         )
                     }
 
@@ -362,7 +368,7 @@ fun QuantumStreamScreen(
                         ) { progress ->
                             ContinueWatchingCard(
                                 progress = progress,
-                                onPlay = { playItem(progress.item, progress.positionMs) },
+                                onPlay = { playItemWithFreshCheck(progress.item, progress.positionMs, true) },
                                 onRemove = { streamViewModel.removeWatchProgress(progress.itemId) }
                             )
                         }
@@ -707,7 +713,7 @@ fun QuantumStreamScreen(
                     missingSourceItem = target
                     missingSourceReason = "External link cannot play inside the built-in player"
                 } else {
-                    safeLaunchPlayer(target, resolved.url, resolved.streamType, 0L)
+                    safeLaunchPlayer(target, resolved.url, resolved.streamType, 0L, resolved.headers)
                 }
             },
             onDownloadOffline = { target ->
@@ -716,7 +722,7 @@ fun QuantumStreamScreen(
                     onNoDirectStream = {
                         onShowMessage("Pick a stream below or install a stream addon in Addons")
                     }
-                ) { url, _ ->
+                ) { url, _, _ ->
                     closeDetail()
                     onDownloadOffline(target, url)
                 }
@@ -727,7 +733,7 @@ fun QuantumStreamScreen(
             },
             onToggleMyList = streamViewModel::toggleMyList,
             onShare = { target ->
-                streamViewModel.resolveStream(target) { url, _ ->
+                streamViewModel.resolveStream(target) { url, _, _ ->
                     onShareStream(target, url)
                 }
             },

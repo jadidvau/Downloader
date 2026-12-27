@@ -387,6 +387,21 @@ class AddonManager(
                             val rawTitle = obj.optString("title", obj.optString("description", "")).trim()
                             val qualityLabel = extractQualityLabel("$rawName $rawTitle")
                             val streamType = StreamType.inferFromUrl(finalUrl)
+                            val proxyHeadersMap = buildMap {
+                                val reqHeaders = obj.optJSONObject("behaviorHints")
+                                    ?.optJSONObject("proxyHeaders")
+                                    ?.optJSONObject("request")
+                                if (reqHeaders != null) {
+                                    val keys = reqHeaders.keys()
+                                    while (keys.hasNext()) {
+                                        val key = keys.next()?.trim().orEmpty()
+                                        val value = reqHeaders.optString(key, "").trim()
+                                        if (key.isNotEmpty() && value.isNotEmpty()) {
+                                            put(key, value)
+                                        }
+                                    }
+                                }
+                            }
                             add(
                                 ResolvedAddonStream(
                                     addonId = addon.id,
@@ -396,7 +411,8 @@ class AddonManager(
                                     url = finalUrl,
                                     streamType = streamType,
                                     qualityLabel = qualityLabel,
-                                    isExternal = directUrl == null
+                                    isExternal = directUrl == null,
+                                    headers = proxyHeadersMap
                                 )
                             )
                         }

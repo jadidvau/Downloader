@@ -74,11 +74,15 @@ object StreamCacheProvider {
                     .readTimeout(25, TimeUnit.SECONDS)
                     .writeTimeout(15, TimeUnit.SECONDS)
                     .addInterceptor { chain ->
-                        val req = chain.request().newBuilder()
-                            .header("User-Agent", STREAM_USER_AGENT)
-                            .header("Accept", "*/*")
-                            .build()
-                        chain.proceed(req)
+                        val original = chain.request()
+                        val builder = original.newBuilder()
+                        if (original.header("User-Agent") == null) {
+                            builder.header("User-Agent", STREAM_USER_AGENT)
+                        }
+                        if (original.header("Accept") == null) {
+                            builder.header("Accept", "*/*")
+                        }
+                        chain.proceed(builder.build())
                     }
                     .build()
                     .also { httpClientInstance = it }
@@ -86,13 +90,76 @@ object StreamCacheProvider {
         }
     }
 
-    fun createHttpDataSourceFactory(): OkHttpDataSource.Factory {
-        return OkHttpDataSource.Factory(getHttpClient())
-            .setUserAgent(STREAM_USER_AGENT)
+    fun buildEffectiveStreamHeaders(
+        streamUrl: String,
+        providedHeaders: Map<String, String> = emptyMap(),
+        stripReferer: Boolean = false
+    ): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        providedHeaders.forEach { (rawKey, rawValue) ->
+            val key = rawKey.trim()
+            val value = rawValue.trim()
+            if (key.isEmpty() || value.isEmpty()) return@forEach
+            if (stripReferer && (key.equals("Referer", ignoreCase = true) || key.equals("Origin", ignoreCase = true))) {
+                return@forEach
+            }
+            result[key] = value
+        }
+
+        val hasUa = result.keys.any { it.equals("User-Agent", ignoreCase = true) }
+        if (!hasUa) {
+            result["User-Agent"] = STREAM_USER_AGENT
+        }
+
+        val hasAccept = result.keys.any { it.equals("Accept", ignoreCase = true) }
+        if (!hasAccept) {
+            result["Accept"] = "*/*"
+        }
+
+        if (!stripReferer) {
+            val hasReferer = result.keys.any { it.equals("Referer", ignoreCase = true) }
+            if (!hasReferer) {
+                val uri = runCatching { Uri.parse(streamUrl) }.getOrNull()
+                val scheme = uri?.scheme?.lowercase()
+                val host = uri?.host
+                if ((scheme == "http" || scheme == "https") && !host.isNullOrBlank()) {
+                    val portPart = if (uri.port != -1 && uri.port != 80 && uri.port != 443) ":${uri.port}" else ""
+                    val origin = "$scheme://$host$portPart"
+                    result["Referer"] = "$origin/"
+                }
+            }
+        }
+        return result
     }
 
-    fun createCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
-        val upstream = createHttpDataSourceFactory()
+    fun createHttpDataSourceFactory(
+        streamUrl: String = "",
+        streamHeaders: Map<String, String> = emptyMap(),
+        stripReferer: Boolean = false
+    ): OkHttpDataSource.Factory {
+        val effectiveHeaders = buildEffectiveStreamHeaders(
+            streamUrl = streamUrl,
+            providedHeaders = streamHeaders,
+            stripReferer = stripReferer
+        )
+        val ua = effectiveHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+            ?: STREAM_USER_AGENT
+        return OkHttpDataSource.Factory(getHttpClient())
+            .setUserAgent(ua)
+            .setDefaultRequestProperties(effectiveHeaders)
+    }
+
+    fun createCacheDataSourceFactory(
+        context: Context,
+        streamUrl: String = "",
+        streamHeaders: Map<String, String> = emptyMap(),
+        stripReferer: Boolean = false
+    ): CacheDataSource.Factory {
+        val upstream = createHttpDataSourceFactory(
+            streamUrl = streamUrl,
+            streamHeaders = streamHeaders,
+            stripReferer = stripReferer
+        )
         val cache = getCache(context)
         return CacheDataSource.Factory()
             .setCache(cache)

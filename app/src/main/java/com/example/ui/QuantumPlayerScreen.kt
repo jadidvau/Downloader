@@ -92,6 +92,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -210,6 +211,7 @@ fun QuantumPlayerScreen(
     modifier: Modifier = Modifier,
     initialPositionMs: Long = 0L,
     streamMimeTypeHint: String? = null,
+    streamHeaders: Map<String, String> = emptyMap(),
     onSaveWatchProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -241,6 +243,9 @@ fun QuantumPlayerScreen(
     var isBuffering by remember { mutableStateOf(true) }
     var playbackErrorTitle by remember(mediaUri) { mutableStateOf<String?>(null) }
     var playbackErrorDetail by remember(mediaUri) { mutableStateOf<String?>(null) }
+    var playbackErrorCode by remember(mediaUri) { mutableIntStateOf(0) }
+    var stripRefererFallback by remember(mediaUri) { mutableStateOf(false) }
+    var triedNoRefererFallback by remember(mediaUri) { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(savedPositionMs) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -324,7 +329,7 @@ fun QuantumPlayerScreen(
         }
     }
 
-    val exoPlayer = remember(mediaUri) {
+    val exoPlayer = remember(mediaUri, streamHeaders, stripRefererFallback) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 15_000, // minBufferMs — anti-buffering cushion for mobile data
@@ -338,11 +343,16 @@ fun QuantumPlayerScreen(
             .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
         if (isRemoteStream) {
-            val cacheDataSourceFactory = StreamCacheProvider.createCacheDataSourceFactory(context)
+            val cacheDataSourceFactory = StreamCacheProvider.createCacheDataSourceFactory(
+                context = context,
+                streamUrl = mediaUri.toString(),
+                streamHeaders = streamHeaders,
+                stripReferer = stripRefererFallback
+            )
             builder.setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
         }
         builder.build().apply {
-            setMediaItem(buildMediaItem(null))
+            setMediaItem(buildMediaItem(externalSubtitleUri))
             if (savedPositionMs > 0L) {
                 seekTo(savedPositionMs)
             }
@@ -393,6 +403,7 @@ fun QuantumPlayerScreen(
                 if (playbackState == Player.STATE_READY) {
                     playbackErrorTitle = null
                     playbackErrorDetail = null
+                    playbackErrorCode = 0
                 }
                 val dur = exoPlayer.duration
                 if (dur > 0L && dur != C.TIME_UNSET) {
@@ -401,8 +412,21 @@ fun QuantumPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode ?: 0
+                // Automatic 403 fallback: retry once with NO Referer/Origin header before showing error
+                if (isRemoteStream && httpCode == 403 && !triedNoRefererFallback && !stripRefererFallback) {
+                    triedNoRefererFallback = true
+                    savedPositionMs = exoPlayer.currentPosition.coerceAtLeast(savedPositionMs)
+                    playbackErrorTitle = null
+                    playbackErrorDetail = null
+                    playbackErrorCode = 0
+                    isBuffering = true
+                    stripRefererFallback = true
+                    return
+                }
                 isBuffering = false
                 isPlaying = false
+                playbackErrorCode = httpCode
                 val (title, detail) = describePlaybackError(error)
                 playbackErrorTitle = title
                 playbackErrorDetail = detail
@@ -895,13 +919,18 @@ fun QuantumPlayerScreen(
                 ) {
                     Button(
                         onClick = {
-                            val resumeAt = exoPlayer.currentPosition.coerceAtLeast(savedPositionMs)
+                            savedPositionMs = exoPlayer.currentPosition.coerceAtLeast(savedPositionMs)
                             playbackErrorTitle = null
                             playbackErrorDetail = null
                             isBuffering = true
-                            exoPlayer.setMediaItem(buildMediaItem(externalSubtitleUri), resumeAt)
-                            exoPlayer.prepare()
-                            exoPlayer.playWhenReady = true
+                            if (playbackErrorCode == 403 && isRemoteStream) {
+                                // Toggle Referer stripping on manual 403 retry
+                                stripRefererFallback = !stripRefererFallback
+                            } else {
+                                exoPlayer.setMediaItem(buildMediaItem(externalSubtitleUri), savedPositionMs)
+                                exoPlayer.prepare()
+                                exoPlayer.playWhenReady = true
+                            }
                             interactionTick++
                         },
                         shape = RoundedCornerShape(10.dp),
@@ -946,6 +975,29 @@ fun QuantumPlayerScreen(
                             maxLines = 1
                         )
                     }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        savedPositionMs = exoPlayer.currentPosition.coerceAtLeast(savedPositionMs)
+                        onClose()
+                    },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("player_error_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_player_back),
+                        tint = QuantumTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Back",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = QuantumTextSecondary
+                    )
                 }
             }
         }

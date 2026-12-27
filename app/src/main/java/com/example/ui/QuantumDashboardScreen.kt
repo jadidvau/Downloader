@@ -184,6 +184,7 @@ fun QuantumDashboardScreen(
             onClose = viewModel::closePlayer,
             initialPositionMs = streamReq?.initialPositionMs ?: 0L,
             streamMimeTypeHint = streamReq?.streamType?.mimeType,
+            streamHeaders = streamReq?.headers.orEmpty(),
             onSaveWatchProgress = if (streamReq != null) {
                 { pos, dur ->
                     streamViewModel.saveWatchProgress(
@@ -409,8 +410,8 @@ fun QuantumDashboardScreen(
                             val encoded = android.net.Uri.encode("$query stream")
                             viewModel.openInBrowser("https://www.google.com/search?q=$encoded")
                         },
-                        onPlayStream = { item, url, type, resumePos ->
-                            viewModel.openStreamPlayer(item, url, type, resumePos)
+                        onPlayStream = { item, url, type, resumePos, headers ->
+                            viewModel.openStreamPlayer(item, url, type, resumePos, headers)
                         },
                         onDownloadOffline = { item, url ->
                             viewModel.downloadStreamOffline(item, url)

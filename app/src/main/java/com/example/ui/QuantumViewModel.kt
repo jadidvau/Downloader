@@ -695,7 +695,8 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         item: StreamItem,
         resolvedUrl: String,
         streamType: StreamType,
-        initialPositionMs: Long = 0L
+        initialPositionMs: Long = 0L,
+        headers: Map<String, String> = emptyMap()
     ) {
         val invalidReason = StreamCacheProvider.validatePlayableUrlReason(resolvedUrl)
         if (invalidReason != null) {
@@ -717,7 +718,8 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
                 item = item,
                 resolvedUrl = resolvedUrl,
                 streamType = streamType,
-                initialPositionMs = initialPositionMs
+                initialPositionMs = initialPositionMs,
+                headers = headers
             )
         )
     }

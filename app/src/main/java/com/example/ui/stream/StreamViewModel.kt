@@ -754,12 +754,16 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resolveStream(
         item: StreamItem,
+        forceFreshAddonLookup: Boolean = false,
         onNoDirectStream: ((StreamItem) -> Unit)? = null,
-        onResolved: (url: String, type: StreamType) -> Unit
+        onResolved: (url: String, type: StreamType, headers: Map<String, String>) -> Unit
     ) {
         viewModelScope.launch {
-            if (!item.directUrl.isNullOrBlank()) {
-                onResolved(item.directUrl, item.streamType)
+            val shouldBypassDirect = forceFreshAddonLookup &&
+                !item.isCustomSource &&
+                (!item.imdbId.isNullOrBlank() || !item.archiveIdentifier.isNullOrBlank())
+            if (!shouldBypassDirect && !item.directUrl.isNullOrBlank()) {
+                onResolved(item.directUrl, item.streamType, emptyMap())
                 return@launch
             }
             _uiState.update { it.copy(isResolvingStream = true) }
@@ -767,7 +771,7 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 repo.resolvePlayableStreamUrl(item)
                     .onSuccess { (url, type) ->
                         _uiState.update { it.copy(isResolvingStream = false) }
-                        onResolved(url, type)
+                        onResolved(url, type, emptyMap())
                     }
                     .onFailure { err ->
                         _uiState.update { it.copy(isResolvingStream = false) }
@@ -780,7 +784,7 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isResolvingStream = false) }
                 val playable = streams.firstOrNull { !it.isExternal }
                 if (playable != null) {
-                    onResolved(playable.url, playable.streamType)
+                    onResolved(playable.url, playable.streamType, playable.headers)
                 } else {
                     onNoDirectStream?.invoke(item)
                         ?: _events.tryEmit("Install a Stremio stream addon or add a direct URL to play ${item.title}")
