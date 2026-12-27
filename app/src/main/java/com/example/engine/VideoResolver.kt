@@ -21,6 +21,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.yausername.youtubedl_android.mapper.VideoInfo
+import okhttp3.Request
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +54,10 @@ data class VideoQualityOption(
     val approxSizeBytes: Long,
     val height: Int,
     val fps: Int,
-    val isAudioOnly: Boolean = false
+    val isAudioOnly: Boolean = false,
+    val directUrl: String? = null,
+    val referer: String? = null,
+    val userAgent: String? = null
 )
 
 data class PlaylistEntryItem(
@@ -70,7 +74,8 @@ data class ResolvedVideoInfo(
     val thumbnailUrl: String?,
     val durationSeconds: Long,
     val qualities: List<VideoQualityOption>,
-    val playlistEntries: List<PlaylistEntryItem> = emptyList()
+    val playlistEntries: List<PlaylistEntryItem> = emptyList(),
+    val autoStartDirect: Boolean = false
 ) {
     val isPlaylist: Boolean get() = playlistEntries.isNotEmpty()
 
@@ -149,22 +154,114 @@ class VideoResolver(
     suspend fun updateVideoEngine(): Result<String> = withContext(Dispatchers.IO) {
         ensureInitialized().getOrElse { return@withContext Result.failure(it) }
         runCatching {
-            val status = YoutubeDL.getInstance().updateYoutubeDL(
-                appContext,
-                YoutubeDL.UpdateChannel.STABLE
-            )
-            when (status) {
-                YoutubeDL.UpdateStatus.DONE -> "Video engine (yt-dlp) updated to latest release"
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Video engine (yt-dlp) is already up to date"
-                else -> "Video engine check finished"
+            val binaryFile = findYtDlpBinaryFile()
+            if (binaryFile != null) {
+                downloadDirectYtDlpBinary(binaryFile)
+                "Video engine (yt-dlp nightly) updated successfully"
+            } else {
+                val status = YoutubeDL.getInstance().updateYoutubeDL(
+                    appContext,
+                    YoutubeDL.UpdateChannel.NIGHTLY
+                )
+                when (status) {
+                    YoutubeDL.UpdateStatus.DONE -> "Video engine (yt-dlp) updated to latest release"
+                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Video engine (yt-dlp) is already up to date"
+                    else -> "Video engine check finished"
+                }
+            }
+        }.recoverCatching { err ->
+            // Fallback to built-in nightly channel if direct CDN download encounters a transient error
+            val fallbackStatus = runCatching {
+                YoutubeDL.getInstance().updateYoutubeDL(
+                    appContext,
+                    YoutubeDL.UpdateChannel.NIGHTLY
+                )
+            }.getOrNull()
+            if (fallbackStatus == YoutubeDL.UpdateStatus.DONE) {
+                "Video engine (yt-dlp) updated to latest nightly"
+            } else if (fallbackStatus == YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE) {
+                "Video engine (yt-dlp) is already up to date"
+            } else {
+                throw IOException("Unable to update yt-dlp right now (${err.message?.take(80) ?: "network error"})")
             }
         }
     }
 
-    suspend fun fetchVideoInfo(url: String): Result<ResolvedVideoInfo> = withContext(Dispatchers.IO) {
+    private fun findYtDlpBinaryFile(): File? {
+        val candidates = listOf(
+            File(appContext.noBackupFilesDir, "youtubedl-android/yt-dlp/yt-dlp"),
+            File(appContext.noBackupFilesDir, "youtubedl-android/yt-dlp"),
+            File(appContext.filesDir, "youtubedl-android/yt-dlp/yt-dlp"),
+            File(appContext.filesDir, "youtubedl-android/yt-dlp")
+        )
+        candidates.firstOrNull { it.exists() && it.isFile }?.let { return it }
+        val targetDir = File(appContext.noBackupFilesDir, "youtubedl-android/yt-dlp")
+        if (targetDir.exists() && targetDir.isDirectory) {
+            return File(targetDir, "yt-dlp")
+        }
+        return null
+    }
+
+    private fun downloadDirectYtDlpBinary(destination: File) {
+        val client = networkManager.getProbeClient().client
+        val request = Request.Builder()
+            .url(YT_DLP_NIGHTLY_DIRECT_URL)
+            .get()
+            .header("User-Agent", InstagramDirectExtractor.CHROME_USER_AGENT)
+            .header("Accept", "application/octet-stream,*/*")
+            .build()
+
+        val tempFile = File(destination.parentFile ?: appContext.cacheDir, "${destination.name}.tmp")
+        if (tempFile.exists()) tempFile.delete()
+        destination.parentFile?.mkdirs()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("HTTP ${response.code} downloading yt-dlp nightly")
+            }
+            val body = response.body ?: throw IOException("Empty yt-dlp download response")
+            val buffer = ByteArray(128 * 1024)
+            var totalRead = 0L
+            BufferedInputStream(body.byteStream(), 128 * 1024).use { input ->
+                BufferedOutputStream(FileOutputStream(tempFile), 128 * 1024).use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        totalRead += read
+                    }
+                    output.flush()
+                }
+            }
+            // Sanity check: genuine yt-dlp zipapp binary is > 1 MB
+            if (totalRead < 1_000_000L) {
+                tempFile.delete()
+                throw IOException("Downloaded yt-dlp binary was incomplete ($totalRead bytes)")
+            }
+        }
+
+        if (destination.exists()) destination.delete()
+        if (!tempFile.renameTo(destination)) {
+            tempFile.copyTo(destination, overwrite = true)
+            tempFile.delete()
+        }
+        destination.setExecutable(true, false)
+    }
+
+    suspend fun fetchVideoInfo(
+        url: String,
+        onStageChanged: ((String) -> Unit)? = null
+    ): Result<ResolvedVideoInfo> = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+
+        // Special 3-step NO-LOGIN priority chain for Instagram Reels & Posts
+        if (InstagramDirectExtractor.isInstagramMediaUrl(cleanUrl)) {
+            return@withContext resolveInstagramWithoutLogin(cleanUrl, onStageChanged)
+        }
+
+        onStageChanged?.invoke("Resolving video formats via yt-dlp...")
         ensureInitialized().getOrElse { return@withContext Result.failure(it) }
 
-        val cleanUrl = url.trim()
         runCatching {
             if (looksLikePlaylistUrl(cleanUrl)) {
                 val playlistInfo = runCatching { fetchPlaylistInfo(cleanUrl) }.getOrNull()
@@ -176,6 +273,7 @@ class VideoResolver(
             val request = YoutubeDLRequest(cleanUrl).apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
+                addOption("--user-agent", InstagramDirectExtractor.CHROME_USER_AGENT)
             }
             val info: VideoInfo = YoutubeDL.getInstance().getInfo(request)
             val title = info.title?.takeIf { it.isNotBlank() } ?: "Quantum Video"
@@ -195,7 +293,132 @@ class VideoResolver(
                 durationSeconds = durationSec,
                 qualities = qualities
             )
+        }.recoverCatching { err ->
+            throw IOException(sanitizeExtractorError(err.message, isInstagram = false))
         }
+    }
+
+    /**
+     * Exact 3-step NO-LOGIN extraction order for public Instagram Reels/Posts:
+     * 1. Direct OkHttp public embed (`/embed/captioned/`) regex extractor (FASTEST, no yt-dlp init needed!)
+     * 2. Clean `yt-dlp` fallback with query params stripped and Chrome User-Agent
+     * 3. Silent offscreen WebView request sniffer (11s timeout, captures `.mp4` from CDN)
+     */
+    private suspend fun resolveInstagramWithoutLogin(
+        rawUrl: String,
+        onStageChanged: ((String) -> Unit)?
+    ): Result<ResolvedVideoInfo> {
+        // Step 1: FASTEST — Public embed HTML + MP4 regex (runs BEFORE yt-dlp!)
+        onStageChanged?.invoke("Fetching public Instagram embed (no login)...")
+        val embedResult = runCatching {
+            InstagramDirectExtractor.extractViaPublicEmbed(
+                url = rawUrl,
+                client = networkManager.getProbeClient().client
+            )
+        }.getOrNull()
+
+        if (embedResult != null) {
+            return Result.success(buildInstagramDirectInfo(rawUrl, embedResult))
+        }
+
+        // Step 2: Clean yt-dlp fallback (strip tracking query params + Chrome UA)
+        onStageChanged?.invoke("Trying backup extractor...")
+        val canonicalUrl = InstagramDirectExtractor.buildCleanCanonicalUrl(rawUrl)
+        val ytDlpInfo = runCatching {
+            ensureInitialized().getOrThrow()
+            val request = YoutubeDLRequest(canonicalUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--user-agent", InstagramDirectExtractor.CHROME_USER_AGENT)
+            }
+            val info: VideoInfo = YoutubeDL.getInstance().getInfo(request)
+            val title = info.title?.takeIf { it.isNotBlank() } ?: "Instagram_Video"
+            val durationSec = info.duration.toLong().coerceAtLeast(0L)
+            val qualities = buildQualityOptions(info.formats.orEmpty(), durationSec)
+            if (qualities.isEmpty()) null else ResolvedVideoInfo(
+                sourceUrl = canonicalUrl,
+                title = title,
+                platformName = "Instagram",
+                thumbnailUrl = info.thumbnail?.takeIf { it.isNotBlank() },
+                durationSeconds = durationSec,
+                qualities = qualities
+            )
+        }.getOrNull()
+
+        if (ytDlpInfo != null) {
+            return Result.success(ytDlpInfo)
+        }
+
+        // Step 3: Silent offscreen WebView request sniffer (still NO login!)
+        onStageChanged?.invoke("Sniffing video stream (no login)...")
+        val sniffResult = InstagramDirectExtractor.sniffViaHiddenWebView(
+            context = appContext,
+            url = rawUrl
+        )
+        if (sniffResult != null) {
+            return Result.success(buildInstagramDirectInfo(rawUrl, sniffResult))
+        }
+
+        return Result.failure(
+            IOException(
+                "Could not extract this Instagram video without login. It may be private or temporarily restricted — tap 'Open in Quantum Browser' to intercept it directly."
+            )
+        )
+    }
+
+    private fun buildInstagramDirectInfo(
+        sourceUrl: String,
+        result: InstagramDirectResult
+    ): ResolvedVideoInfo {
+        val option = VideoQualityOption(
+            id = "ig_original_hd",
+            label = "Original HD (MP4)",
+            resolutionBadge = "HD",
+            detailLine = if (result.viaSniffer) {
+                "Direct CDN stream • Multi-threaded"
+            } else {
+                "Public embed MP4 • Multi-threaded"
+            },
+            formatSelector = "best",
+            targetExt = "mp4",
+            approxSizeBytes = 0L,
+            height = 1080,
+            fps = 0,
+            isAudioOnly = false,
+            directUrl = result.mp4Url,
+            referer = result.referer,
+            userAgent = result.userAgent
+        )
+        return ResolvedVideoInfo(
+            sourceUrl = sourceUrl,
+            title = result.title,
+            platformName = "Instagram",
+            thumbnailUrl = null,
+            durationSeconds = 0L,
+            qualities = listOf(option),
+            autoStartDirect = true
+        )
+    }
+
+    private fun sanitizeExtractorError(rawMessage: String?, isInstagram: Boolean): String {
+        val raw = rawMessage?.trim().orEmpty()
+        if (raw.isBlank()) {
+            return "Unable to extract video formats from this link"
+        }
+        val lower = raw.lowercase(Locale.US)
+        if (isInstagram || lower.contains("--cookies-from-browser") || lower.contains("use --cookies")) {
+            return if (isInstagram) {
+                "This Instagram post appears private or temporarily restricted. Open it in Quantum Browser to intercept the video directly."
+            } else {
+                "This video requires sign-in or is temporarily rate-limited. Try opening it in Quantum Browser to download directly."
+            }
+        }
+        return raw.lineSequence()
+            .firstOrNull { it.isNotBlank() }
+            ?.removePrefix("ERROR:")
+            ?.trim()
+            ?.take(180)
+            ?: "Unable to extract video formats from this link"
     }
 
     private fun fetchPlaylistInfo(url: String): ResolvedVideoInfo? {
@@ -840,6 +1063,8 @@ class VideoResolver(
 
     companion object {
         private const val PROGRESS_FLUSH_MS = 350L
+        private const val YT_DLP_NIGHTLY_DIRECT_URL =
+            "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp"
 
         private val TOTAL_SIZE_REGEX = Regex(
             "of\\s+~?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(B|KiB|MiB|GiB|KB|MB|GB)",

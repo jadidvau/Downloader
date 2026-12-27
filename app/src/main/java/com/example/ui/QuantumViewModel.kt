@@ -153,8 +153,13 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
                 val result = videoResolver.fetchVideoInfo(event.url)
                 val info = result.getOrNull()
                 if (info != null && info.qualities.isNotEmpty()) {
-                    _qualityPickerState.value = QualityPickerUiState.Ready(info)
-                    _events.tryEmit("Video detected on page — choose your quality")
+                    val directOption = info.qualities.firstOrNull { !it.directUrl.isNullOrBlank() }
+                    if (info.autoStartDirect && directOption != null) {
+                        startDirectOptionDownload(info, directOption)
+                    } else {
+                        _qualityPickerState.value = QualityPickerUiState.Ready(info)
+                        _events.tryEmit("Video detected on page — choose your quality")
+                    }
                 } else {
                     _pendingBrowserUrl.value = event.url
                     _selectedTab.value = AppTab.BROWSER
@@ -438,9 +443,22 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         activeResolveJob?.cancel()
         _qualityPickerState.value = QualityPickerUiState.Loading(trimmed)
         activeResolveJob = viewModelScope.launch {
-            val result = videoResolver.fetchVideoInfo(trimmed)
+            val result = videoResolver.fetchVideoInfo(
+                url = trimmed,
+                onStageChanged = { stage ->
+                    val current = _qualityPickerState.value
+                    if (current is QualityPickerUiState.Loading && current.url == trimmed) {
+                        _qualityPickerState.value = current.copy(stageMessage = stage)
+                    }
+                }
+            )
             result.onSuccess { info ->
-                _qualityPickerState.value = QualityPickerUiState.Ready(info)
+                val directOption = info.qualities.firstOrNull { !it.directUrl.isNullOrBlank() }
+                if (info.autoStartDirect && directOption != null) {
+                    startDirectOptionDownload(info, directOption)
+                } else {
+                    _qualityPickerState.value = QualityPickerUiState.Ready(info)
+                }
             }.onFailure { err ->
                 _qualityPickerState.value = QualityPickerUiState.Error(
                     url = trimmed,
@@ -450,7 +468,36 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun startDirectOptionDownload(info: ResolvedVideoInfo, option: VideoQualityOption) {
+        val directUrl = option.directUrl ?: return
+        _qualityPickerState.value = QualityPickerUiState.Hidden
+        val baseTitle = FormatUtils.sanitizeFileName(info.title).take(75)
+            .ifBlank { "Instagram_Video" }
+        val fileName = if (baseTitle.endsWith(".${option.targetExt}", ignoreCase = true)) {
+            baseTitle
+        } else {
+            "${baseTitle}.${option.targetExt}"
+        }
+        DownloadService.startDownload(
+            context = app,
+            url = directUrl,
+            fileName = fileName,
+            headers = DownloadRequestHeaders(
+                userAgent = option.userAgent,
+                referer = option.referer,
+                mimeType = "video/mp4"
+            )
+        )
+        _selectedTab.value = AppTab.DOWNLOADS
+        _selectedFilter.value = DownloadFilter.ALL
+        _events.tryEmit("${info.platformName} HD found — downloading via Quantum engine")
+    }
+
     fun startVideoQualityDownload(info: ResolvedVideoInfo, option: VideoQualityOption) {
+        if (!option.directUrl.isNullOrBlank()) {
+            startDirectOptionDownload(info, option)
+            return
+        }
         _qualityPickerState.value = QualityPickerUiState.Hidden
         viewModelScope.launch {
             runCatching {

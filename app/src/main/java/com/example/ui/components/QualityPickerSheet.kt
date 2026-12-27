@@ -75,7 +75,7 @@ import com.example.ui.theme.QuantumTextSecondary
 
 sealed interface QualityPickerUiState {
     data object Hidden : QualityPickerUiState
-    data class Loading(val url: String) : QualityPickerUiState
+    data class Loading(val url: String, val stageMessage: String? = null) : QualityPickerUiState
     data class Ready(val info: ResolvedVideoInfo) : QualityPickerUiState
     data class Error(val url: String, val message: String) : QualityPickerUiState
 }
@@ -153,7 +153,10 @@ fun QualityPickerSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             when (state) {
-                is QualityPickerUiState.Loading -> LoadingSection(url = state.url)
+                is QualityPickerUiState.Loading -> LoadingSection(
+                    url = state.url,
+                    stageMessage = state.stageMessage
+                )
                 is QualityPickerUiState.Error -> ErrorSection(
                     url = state.url,
                     message = state.message,
@@ -175,7 +178,10 @@ fun QualityPickerSheet(
 }
 
 @Composable
-private fun LoadingSection(url: String) {
+private fun LoadingSection(
+    url: String,
+    stageMessage: String? = null
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -210,7 +216,7 @@ private fun LoadingSection(url: String) {
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Powered by yt-dlp + FFmpeg",
+            text = stageMessage ?: "Powered by Quantum Direct + yt-dlp",
             style = MaterialTheme.typography.labelSmall,
             color = ElectricVioletSoft
         )
