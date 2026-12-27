@@ -17,7 +17,14 @@ data class QuantumSettings(
     val maxThreads: Int = 16,
     val autoCheckUpdates: Boolean = true,
     val skippedVersion: String = "",
-    val downloadMode: DownloadMode = DownloadMode.TURBO_PARALLEL
+    val downloadMode: DownloadMode = DownloadMode.TURBO_PARALLEL,
+    val schedulerEnabled: Boolean = false,
+    val scheduleStartHour: Int = 2,
+    val scheduleStartMinute: Int = 0,
+    val scheduleEndHour: Int = 6,
+    val scheduleEndMinute: Int = 0,
+    val wifiOnlyScheduled: Boolean = true,
+    val lowBatteryGuardEnabled: Boolean = true
 )
 
 class QuantumPreferences(context: Context) {
@@ -36,7 +43,14 @@ class QuantumPreferences(context: Context) {
             maxThreads = prefs.getInt(KEY_MAX_THREADS, 16).coerceIn(MIN_THREADS, MAX_THREADS),
             autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
             skippedVersion = prefs.getString(KEY_SKIPPED_VERSION, "").orEmpty(),
-            downloadMode = mode
+            downloadMode = mode,
+            schedulerEnabled = prefs.getBoolean(KEY_SCHEDULER_ENABLED, false),
+            scheduleStartHour = prefs.getInt(KEY_SCHEDULE_START_HOUR, 2).coerceIn(0, 23),
+            scheduleStartMinute = prefs.getInt(KEY_SCHEDULE_START_MIN, 0).coerceIn(0, 59),
+            scheduleEndHour = prefs.getInt(KEY_SCHEDULE_END_HOUR, 6).coerceIn(0, 23),
+            scheduleEndMinute = prefs.getInt(KEY_SCHEDULE_END_MIN, 0).coerceIn(0, 59),
+            wifiOnlyScheduled = prefs.getBoolean(KEY_WIFI_ONLY_SCHEDULED, true),
+            lowBatteryGuardEnabled = prefs.getBoolean(KEY_LOW_BATTERY_GUARD, true)
         )
     }
 
@@ -71,6 +85,41 @@ class QuantumPreferences(context: Context) {
         _settings.value = _settings.value.copy(downloadMode = mode)
     }
 
+    fun setSchedulerEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SCHEDULER_ENABLED, enabled) }
+        _settings.value = _settings.value.copy(schedulerEnabled = enabled)
+    }
+
+    fun setScheduleStartTime(hour: Int, minute: Int) {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        prefs.edit {
+            putInt(KEY_SCHEDULE_START_HOUR, h)
+            putInt(KEY_SCHEDULE_START_MIN, m)
+        }
+        _settings.value = _settings.value.copy(scheduleStartHour = h, scheduleStartMinute = m)
+    }
+
+    fun setScheduleEndTime(hour: Int, minute: Int) {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        prefs.edit {
+            putInt(KEY_SCHEDULE_END_HOUR, h)
+            putInt(KEY_SCHEDULE_END_MIN, m)
+        }
+        _settings.value = _settings.value.copy(scheduleEndHour = h, scheduleEndMinute = m)
+    }
+
+    fun setWifiOnlyScheduled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_WIFI_ONLY_SCHEDULED, enabled) }
+        _settings.value = _settings.value.copy(wifiOnlyScheduled = enabled)
+    }
+
+    fun setLowBatteryGuardEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_LOW_BATTERY_GUARD, enabled) }
+        _settings.value = _settings.value.copy(lowBatteryGuardEnabled = enabled)
+    }
+
     companion object {
         const val MIN_THREADS = 4
         const val MAX_THREADS = 32
@@ -81,5 +130,12 @@ class QuantumPreferences(context: Context) {
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_SKIPPED_VERSION = "skipped_version"
         private const val KEY_DOWNLOAD_MODE = "download_mode"
+        private const val KEY_SCHEDULER_ENABLED = "scheduler_enabled"
+        private const val KEY_SCHEDULE_START_HOUR = "schedule_start_hour"
+        private const val KEY_SCHEDULE_START_MIN = "schedule_start_min"
+        private const val KEY_SCHEDULE_END_HOUR = "schedule_end_hour"
+        private const val KEY_SCHEDULE_END_MIN = "schedule_end_min"
+        private const val KEY_WIFI_ONLY_SCHEDULED = "wifi_only_scheduled"
+        private const val KEY_LOW_BATTERY_GUARD = "low_battery_guard"
     }
 }

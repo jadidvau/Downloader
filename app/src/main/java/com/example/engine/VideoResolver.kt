@@ -8,11 +8,13 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import com.example.data.DataUsageTracker
+import com.example.data.DownloadCategory
 import com.example.data.DownloadEntity
 import com.example.data.DownloadRepository
 import com.example.data.DownloadStatus
 import com.example.data.FormatUtils
 import com.example.data.NetworkSource
+import org.json.JSONObject
 import com.example.network.NetworkInterfaceManager
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -54,14 +56,24 @@ data class VideoQualityOption(
     val isAudioOnly: Boolean = false
 )
 
+data class PlaylistEntryItem(
+    val id: String,
+    val title: String,
+    val url: String,
+    val durationSeconds: Long = 0L
+)
+
 data class ResolvedVideoInfo(
     val sourceUrl: String,
     val title: String,
     val platformName: String,
     val thumbnailUrl: String?,
     val durationSeconds: Long,
-    val qualities: List<VideoQualityOption>
+    val qualities: List<VideoQualityOption>,
+    val playlistEntries: List<PlaylistEntryItem> = emptyList()
 ) {
+    val isPlaylist: Boolean get() = playlistEntries.isNotEmpty()
+
     val formattedDuration: String
         get() {
             if (durationSeconds <= 0L) return ""
@@ -152,14 +164,22 @@ class VideoResolver(
     suspend fun fetchVideoInfo(url: String): Result<ResolvedVideoInfo> = withContext(Dispatchers.IO) {
         ensureInitialized().getOrElse { return@withContext Result.failure(it) }
 
+        val cleanUrl = url.trim()
         runCatching {
-            val request = YoutubeDLRequest(url.trim()).apply {
+            if (looksLikePlaylistUrl(cleanUrl)) {
+                val playlistInfo = runCatching { fetchPlaylistInfo(cleanUrl) }.getOrNull()
+                if (playlistInfo != null && playlistInfo.playlistEntries.size > 1) {
+                    return@runCatching playlistInfo
+                }
+            }
+
+            val request = YoutubeDLRequest(cleanUrl).apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
             }
             val info: VideoInfo = YoutubeDL.getInstance().getInfo(request)
             val title = info.title?.takeIf { it.isNotBlank() } ?: "Quantum Video"
-            val platform = formatPlatformName(info.extractor, url)
+            val platform = formatPlatformName(info.extractor, cleanUrl)
             val durationSec = info.duration.toLong().coerceAtLeast(0L)
             val qualities = buildQualityOptions(info.formats.orEmpty(), durationSec)
 
@@ -168,7 +188,7 @@ class VideoResolver(
             }
 
             ResolvedVideoInfo(
-                sourceUrl = url.trim(),
+                sourceUrl = cleanUrl,
                 title = title,
                 platformName = platform,
                 thumbnailUrl = info.thumbnail?.takeIf { it.isNotBlank() },
@@ -176,6 +196,128 @@ class VideoResolver(
                 qualities = qualities
             )
         }
+    }
+
+    private fun fetchPlaylistInfo(url: String): ResolvedVideoInfo? {
+        val request = YoutubeDLRequest(url).apply {
+            addOption("--flat-playlist")
+            addOption("--dump-single-json")
+            addOption("--no-warnings")
+            addOption("--playlist-end", "50")
+        }
+        val response = YoutubeDL.getInstance().execute(request)
+        val rawJson = response.out?.trim().orEmpty()
+        if (rawJson.isBlank() || !rawJson.startsWith("{")) return null
+
+        val root = JSONObject(rawJson)
+        val entriesArray = root.optJSONArray("entries") ?: return null
+        val entries = mutableListOf<PlaylistEntryItem>()
+        for (i in 0 until entriesArray.length()) {
+            val item = entriesArray.optJSONObject(i) ?: continue
+            val rawId = item.optString("id").orEmpty()
+            val rawTitle = item.optString("title").takeIf { it.isNotBlank() } ?: "Track ${i + 1}"
+            val entryUrl = item.optString("url").takeIf { it.startsWith("http") }
+                ?: item.optString("webpage_url").takeIf { it.startsWith("http") }
+                ?: if (rawId.isNotBlank() && url.contains("youtu", ignoreCase = true)) {
+                    "https://www.youtube.com/watch?v=$rawId"
+                } else {
+                    ""
+                }
+            if (entryUrl.isNotBlank()) {
+                entries.add(
+                    PlaylistEntryItem(
+                        id = rawId.ifBlank { "entry_$i" },
+                        title = rawTitle,
+                        url = entryUrl,
+                        durationSeconds = item.optLong("duration", 0L).coerceAtLeast(0L)
+                    )
+                )
+            }
+        }
+        if (entries.isEmpty()) return null
+
+        val playlistTitle = root.optString("title").takeIf { it.isNotBlank() } ?: "Quantum Playlist"
+        val platform = formatPlatformName(root.optString("extractor"), url)
+        val defaultQualities = listOf(
+            VideoQualityOption(
+                id = "playlist_1080",
+                label = "1080p",
+                resolutionBadge = "FHD",
+                detailLine = "MP4 • Best up to 1080p per item",
+                formatSelector = "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+                targetExt = "mp4",
+                approxSizeBytes = 0L,
+                height = 1080,
+                fps = 0,
+                isAudioOnly = false
+            ),
+            VideoQualityOption(
+                id = "playlist_720",
+                label = "720p",
+                resolutionBadge = "HD",
+                detailLine = "MP4 • Best up to 720p per item",
+                formatSelector = "bestvideo[height<=720]+bestaudio/best[height<=720]",
+                targetExt = "mp4",
+                approxSizeBytes = 0L,
+                height = 720,
+                fps = 0,
+                isAudioOnly = false
+            ),
+            VideoQualityOption(
+                id = "playlist_480",
+                label = "480p",
+                resolutionBadge = "SD",
+                detailLine = "MP4 • Data saver per item",
+                formatSelector = "bestvideo[height<=480]+bestaudio/best[height<=480]",
+                targetExt = "mp4",
+                approxSizeBytes = 0L,
+                height = 480,
+                fps = 0,
+                isAudioOnly = false
+            ),
+            VideoQualityOption(
+                id = "playlist_mp3",
+                label = "Audio Only",
+                resolutionBadge = "MP3",
+                detailLine = "MP3 Audio • High bitrate",
+                formatSelector = "bestaudio/best",
+                targetExt = "mp3",
+                approxSizeBytes = 0L,
+                height = 0,
+                fps = 0,
+                isAudioOnly = true
+            )
+        )
+
+        return ResolvedVideoInfo(
+            sourceUrl = url,
+            title = playlistTitle,
+            platformName = platform,
+            thumbnailUrl = null,
+            durationSeconds = entries.sumOf { it.durationSeconds },
+            qualities = defaultQualities,
+            playlistEntries = entries
+        )
+    }
+
+    suspend fun startPlaylistDownload(
+        playlistInfo: ResolvedVideoInfo,
+        entries: List<PlaylistEntryItem>,
+        option: VideoQualityOption
+    ): List<Long> = withContext(Dispatchers.IO) {
+        val ids = mutableListOf<Long>()
+        entries.forEach { entry ->
+            val entryInfo = ResolvedVideoInfo(
+                sourceUrl = entry.url,
+                title = entry.title,
+                platformName = playlistInfo.platformName,
+                thumbnailUrl = null,
+                durationSeconds = entry.durationSeconds,
+                qualities = listOf(option)
+            )
+            ids.add(startVideoDownload(entryInfo, option))
+        }
+        ids
     }
 
     suspend fun startVideoDownload(
@@ -560,16 +702,17 @@ class VideoResolver(
         mimeType: String
     ): Pair<String?, String?> {
         val buffer = ByteArray(1024 * 1024)
+        val relativeFolder = DownloadCategory.relativeDownloadsFolder(fileName, mimeType)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.RELATIVE_PATH, relativeFolder)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = appContext.contentResolver
             val itemUri: Uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IOException("Unable to create file in Downloads/")
+                ?: throw IOException("Unable to create file in $relativeFolder/")
             try {
                 resolver.openOutputStream(itemUri)?.use { out ->
                     BufferedOutputStream(out, 1024 * 1024).use { bos ->
@@ -586,7 +729,7 @@ class VideoResolver(
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(itemUri, values, null, null)
-                Pair("${Environment.DIRECTORY_DOWNLOADS}/$fileName", itemUri.toString())
+                Pair("$relativeFolder/$fileName", itemUri.toString())
             } catch (e: Exception) {
                 resolver.delete(itemUri, null, null)
                 throw e
@@ -594,11 +737,18 @@ class VideoResolver(
         } else {
             @Suppress("DEPRECATION")
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val targetDir = if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+            val category = DownloadCategory.classifyFile(fileName, mimeType)
+            val subPath = if (category == DownloadCategory.OTHER || category == DownloadCategory.ALL) {
+                "Quantum"
+            } else {
+                "Quantum/${category.folderName}"
+            }
+            val baseTarget = if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
                 publicDir
             } else {
                 appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir
             }
+            val targetDir = File(baseTarget, subPath).apply { mkdirs() }
             var outFile = File(targetDir, fileName)
             if (outFile.exists()) {
                 val dot = fileName.lastIndexOf('.')
@@ -739,6 +889,13 @@ class VideoResolver(
             return VIDEO_PLATFORM_HOSTS.any { domain ->
                 host == domain || host.endsWith(".$domain")
             }
+        }
+
+        fun looksLikePlaylistUrl(url: String): Boolean {
+            val lower = url.lowercase(Locale.US)
+            return lower.contains("/playlist") ||
+                lower.contains("list=") ||
+                lower.contains("/sets/")
         }
     }
 }

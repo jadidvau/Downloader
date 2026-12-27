@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import com.example.data.DataUsageTracker
+import com.example.data.DownloadCategory
 import com.example.data.DownloadEntity
 import com.example.data.DownloadMode
 import com.example.data.DownloadRepository
@@ -345,6 +346,47 @@ class SegmentedDownloadEngine(
             val active = repository.getActiveDownloads()
             active.sortedBy { it.createdAt }.forEach { startOrResume(it.id) }
         }
+    }
+
+    fun resumeQueuedForScheduler() {
+        scope.launch {
+            val queued = repository.getActiveDownloads()
+                .filter { it.downloadStatus == DownloadStatus.QUEUED && !isRunning(it.id) }
+                .sortedBy { it.createdAt }
+            queued.forEach { startOrResume(it.id) }
+        }
+    }
+
+    /**
+     * Replaces an expired download URL and optional headers WITHOUT deleting any existing
+     * segment chunk files or downloaded progress, then resumes seamlessly from the saved offset.
+     */
+    suspend fun refreshDownloadLink(
+        downloadId: Long,
+        newUrl: String,
+        cookie: String? = null,
+        userAgent: String? = null,
+        referer: String? = null
+    ) {
+        val current = repository.getDownload(downloadId) ?: return
+        val cleanUrl = newUrl.trim()
+        if (cleanUrl.isBlank()) return
+        synchronized(queueLock) {
+            activeJobs.remove(downloadId)?.cancel()
+        }
+        repository.updateDownload(
+            current.copy(
+                url = cleanUrl,
+                finalUrl = cleanUrl,
+                cookieHeader = cookie?.takeIf { it.isNotBlank() } ?: current.cookieHeader,
+                userAgentHeader = userAgent?.takeIf { it.isNotBlank() } ?: current.userAgentHeader,
+                refererHeader = referer?.takeIf { it.isNotBlank() } ?: current.refererHeader,
+                errorMessage = null,
+                status = DownloadStatus.QUEUED.name,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        startOrResume(downloadId)
     }
 
     fun cancelDownload(downloadId: Long) {
@@ -918,17 +960,18 @@ class SegmentedDownloadEngine(
     ): Pair<String?, String?> {
         val uniqueName = FormatUtils.sanitizeFileName(fileName)
         val mergeBuffer = ByteArray(1024 * 1024) // 1 MB sequential merge buffer
+        val relativeFolder = DownloadCategory.relativeDownloadsFolder(uniqueName, mimeType)
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, uniqueName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.RELATIVE_PATH, relativeFolder)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = appContext.contentResolver
             val itemUri: Uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IOException("Unable to create entry in Downloads/")
+                ?: throw IOException("Unable to create entry in $relativeFolder/")
 
             try {
                 resolver.openOutputStream(itemUri)?.use { out ->
@@ -951,7 +994,7 @@ class SegmentedDownloadEngine(
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(itemUri, values, null, null)
-                Pair("${Environment.DIRECTORY_DOWNLOADS}/$uniqueName", itemUri.toString())
+                Pair("$relativeFolder/$uniqueName", itemUri.toString())
             } catch (e: Exception) {
                 resolver.delete(itemUri, null, null)
                 throw e
@@ -959,11 +1002,18 @@ class SegmentedDownloadEngine(
         } else {
             @Suppress("DEPRECATION")
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val targetDir = if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+            val category = DownloadCategory.classifyFile(uniqueName, mimeType)
+            val subPath = if (category == DownloadCategory.OTHER || category == DownloadCategory.ALL) {
+                "Quantum"
+            } else {
+                "Quantum/${category.folderName}"
+            }
+            val baseTarget = if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
                 publicDir
             } else {
                 appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir
             }
+            val targetDir = File(baseTarget, subPath).apply { mkdirs() }
             val outFile = createUniqueFile(targetDir, uniqueName)
             BufferedOutputStream(FileOutputStream(outFile), 1024 * 1024).use { bos ->
                 for (seg in segments) {

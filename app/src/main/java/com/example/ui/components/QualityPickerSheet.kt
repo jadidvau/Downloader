@@ -26,9 +26,12 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -39,6 +42,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.engine.PlaylistEntryItem
 import com.example.engine.ResolvedVideoInfo
 import com.example.engine.VideoQualityOption
 import com.example.ui.theme.ElectricViolet
@@ -77,6 +85,9 @@ sealed interface QualityPickerUiState {
 fun QualityPickerSheet(
     state: QualityPickerUiState,
     onSelectQuality: (ResolvedVideoInfo, VideoQualityOption) -> Unit,
+    onSelectPlaylist: (ResolvedVideoInfo, VideoQualityOption, List<PlaylistEntryItem>) -> Unit = { info, opt, _ ->
+        onSelectQuality(info, opt)
+    },
     onOpenInBrowser: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -154,7 +165,8 @@ fun QualityPickerSheet(
                 )
                 is QualityPickerUiState.Ready -> ReadySection(
                     info = state.info,
-                    onSelect = { option -> onSelectQuality(state.info, option) }
+                    onSelect = { option -> onSelectQuality(state.info, option) },
+                    onSelectPlaylist = { option, entries -> onSelectPlaylist(state.info, option, entries) }
                 )
                 QualityPickerUiState.Hidden -> Unit
             }
@@ -284,8 +296,16 @@ private fun ErrorSection(
 @Composable
 private fun ReadySection(
     info: ResolvedVideoInfo,
-    onSelect: (VideoQualityOption) -> Unit
+    onSelect: (VideoQualityOption) -> Unit,
+    onSelectPlaylist: (VideoQualityOption, List<PlaylistEntryItem>) -> Unit
 ) {
+    var selectedIds by remember(info.sourceUrl) {
+        mutableStateOf(info.playlistEntries.map { it.id }.toSet())
+    }
+    var selectedPlaylistQuality by remember(info.sourceUrl) {
+        mutableStateOf(info.qualities.firstOrNull())
+    }
+
     // Video Metadata Header Card
     Column(
         modifier = Modifier
@@ -323,6 +343,33 @@ private fun ReadySection(
                     color = NeonCyan
                 )
             }
+            if (info.isPlaylist) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(ElectricViolet.copy(alpha = 0.24f))
+                        .border(1.dp, ElectricVioletSoft.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlaylistPlay,
+                        contentDescription = null,
+                        tint = ElectricVioletSoft,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "PLAYLIST • ${info.playlistEntries.size}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.5.sp
+                        ),
+                        color = ElectricVioletSoft
+                    )
+                }
+            }
             if (info.formattedDuration.isNotBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -355,24 +402,181 @@ private fun ReadySection(
 
     Spacer(modifier = Modifier.height(14.dp))
 
-    Text(
-        text = "AVAILABLE FORMATS",
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 10.sp,
-            letterSpacing = 1.sp
-        ),
-        color = QuantumTextMuted
-    )
+    if (info.isPlaylist) {
+        Text(
+            text = "PLAYLIST QUALITY",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
+                letterSpacing = 1.sp
+            ),
+            color = QuantumTextMuted
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            info.qualities.forEach { opt ->
+                val isSelected = selectedPlaylistQuality?.id == opt.id
+                val accent = if (opt.isAudioOnly) NeonEmerald else NeonCyan
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSelected) accent.copy(alpha = 0.2f) else QuantumObsidian)
+                        .border(
+                            1.dp,
+                            if (isSelected) accent else QuantumBorder,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { selectedPlaylistQuality = opt }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (opt.isAudioOnly) "MP3" else opt.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.5.sp
+                        ),
+                        color = if (isSelected) accent else QuantumTextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
 
-    Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        info.qualities.forEach { option ->
-            QualityOptionRow(
-                option = option,
-                onClick = { onSelect(option) }
+        val chosenEntries = info.playlistEntries.filter { it.id in selectedIds }
+        val chosenQuality = selectedPlaylistQuality ?: info.qualities.first()
+        Button(
+            onClick = { onSelectPlaylist(chosenQuality, chosenEntries) },
+            enabled = chosenEntries.isNotEmpty(),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = ElectricViolet,
+                contentColor = QuantumTextPrimary
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("download_playlist_all_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Download,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
             )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (chosenEntries.size == info.playlistEntries.size) {
+                    "Download All in Playlist (${chosenEntries.size})"
+                } else {
+                    "Download Selected (${chosenEntries.size})"
+                },
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "ITEMS (${chosenEntries.size}/${info.playlistEntries.size})",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.sp
+                ),
+                color = QuantumTextMuted
+            )
+            Text(
+                text = if (chosenEntries.size == info.playlistEntries.size) "Clear All" else "Select All",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = NeonCyan,
+                modifier = Modifier
+                    .clickable {
+                        selectedIds = if (chosenEntries.size == info.playlistEntries.size) {
+                            emptySet()
+                        } else {
+                            info.playlistEntries.map { it.id }.toSet()
+                        }
+                    }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            info.playlistEntries.forEachIndexed { idx, entry ->
+                val checked = entry.id in selectedIds
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(QuantumObsidian)
+                        .border(
+                            1.dp,
+                            if (checked) ElectricViolet.copy(alpha = 0.45f) else QuantumBorder,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable {
+                            selectedIds = if (checked) selectedIds - entry.id else selectedIds + entry.id
+                        }
+                        .padding(end = 12.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { isChecked ->
+                            selectedIds = if (isChecked) selectedIds + entry.id else selectedIds - entry.id
+                        },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = ElectricViolet,
+                            checkmarkColor = QuantumTextPrimary,
+                            uncheckedColor = QuantumTextMuted
+                        )
+                    )
+                    Text(
+                        text = "${idx + 1}. ${entry.title}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+                        color = QuantumTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    } else {
+        Text(
+            text = "AVAILABLE FORMATS",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
+                letterSpacing = 1.sp
+            ),
+            color = QuantumTextMuted
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            info.qualities.forEach { option ->
+                QualityOptionRow(
+                    option = option,
+                    onClick = { onSelect(option) }
+                )
+            }
         }
     }
 }

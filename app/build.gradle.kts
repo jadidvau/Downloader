@@ -148,6 +148,10 @@ dependencies {
   // Universal video resolver (yt-dlp + FFmpeg, exact engine used by Seal)
   implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
   implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+  // Built-in Media3 ExoPlayer video/audio player & WorkManager night scheduler
+  implementation("androidx.media3:media3-exoplayer:1.5.1")
+  implementation("androidx.media3:media3-ui:1.5.1")
+  implementation("androidx.work:work-runtime-ktx:2.10.0")
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

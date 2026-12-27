@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,14 +21,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Filter1
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -78,22 +83,26 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.DownloadCategory
 import com.example.data.DownloadEntity
 import com.example.data.DownloadMode
 import com.example.data.DownloadStatus
 import com.example.data.LifetimeDataUsage
+import com.example.network.SpeedHistory
 import com.example.ui.components.ActiveDownloadCard
 import com.example.ui.components.CompletedDownloadCard
 import com.example.ui.components.NetworkInterfaceCard
 import com.example.ui.components.QualityPickerSheet
 import com.example.ui.components.QuantumSettingsSheet
 import com.example.ui.components.QuantumSpeedGauge
+import com.example.ui.components.RefreshLinkDialog
 import com.example.ui.components.UpdateDialog
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElectricVioletSoft
@@ -111,7 +120,8 @@ import com.example.updater.UpdateUiState
 
 @Composable
 fun QuantumDashboardScreen(
-    viewModel: QuantumViewModel
+    viewModel: QuantumViewModel,
+    isInPipMode: Boolean = false
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
@@ -119,10 +129,15 @@ fun QuantumDashboardScreen(
     val showDeveloperInfo by viewModel.showDeveloperInfo.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val lifetimeUsage by viewModel.lifetimeDataUsage.collectAsStateWithLifecycle()
+    val speedHistory by viewModel.speedHistory.collectAsStateWithLifecycle()
+    val schedulerStatusMessage by viewModel.schedulerStatusMessage.collectAsStateWithLifecycle()
     val qualityPickerState by viewModel.qualityPickerState.collectAsStateWithLifecycle()
     val videoEngineInitState by viewModel.videoEngineInitState.collectAsStateWithLifecycle()
     val isUpdatingVideoEngine by viewModel.isUpdatingVideoEngine.collectAsStateWithLifecycle()
     val videoEngineStatusMessage by viewModel.videoEngineStatusMessage.collectAsStateWithLifecycle()
+    val clipboardSuggestion by viewModel.clipboardSuggestion.collectAsStateWithLifecycle()
+    val refreshLinkTarget by viewModel.refreshLinkTarget.collectAsStateWithLifecycle()
+    val activeMediaState by viewModel.activeMediaState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -139,6 +154,19 @@ fun QuantumDashboardScreen(
         viewModel.events.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
+    }
+
+    // Fullscreen / PiP built-in Media3 player overlay
+    if (activeMediaState != null) {
+        QuantumPlayerScreen(
+            item = activeMediaState!!.item,
+            mediaUri = activeMediaState!!.uri,
+            isInPipMode = isInPipMode,
+            onOpenExternally = viewModel::openMediaExternally,
+            onClose = viewModel::closePlayer,
+            modifier = Modifier.fillMaxSize()
+        )
+        return
     }
 
     val hasUpdateBadge = updateState is UpdateUiState.Available ||
@@ -250,6 +278,8 @@ fun QuantumDashboardScreen(
                                 TelemetrySection(
                                     state = state,
                                     lifetimeUsage = lifetimeUsage,
+                                    speedHistory = speedHistory,
+                                    schedulerStatusMessage = schedulerStatusMessage,
                                     onWifiToggle = viewModel::setWifiEnabled,
                                     onMobileToggle = viewModel::setMobileEnabled,
                                     onDownloadModeChange = viewModel::setDownloadMode
@@ -290,6 +320,8 @@ fun QuantumDashboardScreen(
                             TelemetrySection(
                                 state = state,
                                 lifetimeUsage = lifetimeUsage,
+                                speedHistory = speedHistory,
+                                schedulerStatusMessage = schedulerStatusMessage,
                                 onWifiToggle = viewModel::setWifiEnabled,
                                 onMobileToggle = viewModel::setMobileEnabled,
                                 onDownloadModeChange = viewModel::setDownloadMode
@@ -313,6 +345,15 @@ fun QuantumDashboardScreen(
                                 onSelect = viewModel::onFilterSelected
                             )
                         }
+                        if (state.selectedFilter == DownloadFilter.COMPLETED) {
+                            item {
+                                CategoryFilterChipsRow(
+                                    selected = state.selectedCategory,
+                                    completedItems = state.completedDownloads,
+                                    onSelect = viewModel::onCategorySelected
+                                )
+                            }
+                        }
 
                         val listItems = state.filteredDownloads
                         if (listItems.isEmpty()) {
@@ -328,7 +369,7 @@ fun QuantumDashboardScreen(
                             }
                         }
 
-                        item { Spacer(modifier = Modifier.height(12.dp)) }
+                        item { Spacer(modifier = Modifier.height(72.dp)) }
                     }
                 }
             }
@@ -364,7 +405,32 @@ fun QuantumDashboardScreen(
                         .zIndex(2f)
                 )
             }
+            // Floating Clipboard Auto-Detect Banner
+            androidx.compose.animation.AnimatedVisibility(
+                visible = clipboardSuggestion != null && !showDeveloperInfo && selectedTab == AppTab.DOWNLOADS,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .zIndex(3f)
+            ) {
+                clipboardSuggestion?.let { suggestion ->
+                    ClipboardDetectBanner(
+                        domain = suggestion.domain,
+                        onDownload = viewModel::downloadClipboardSuggestion,
+                        onDismiss = viewModel::dismissClipboardSuggestion
+                    )
+                }
+            }
         }
+    }
+
+    if (refreshLinkTarget != null) {
+        RefreshLinkDialog(
+            target = refreshLinkTarget!!,
+            onSubmit = viewModel::submitRefreshedLink,
+            onOpenInBrowser = viewModel::openRefreshInBrowser,
+            onDismiss = viewModel::dismissRefreshLinkDialog
+        )
     }
 
     if (state.showSettings) {
@@ -374,12 +440,18 @@ fun QuantumDashboardScreen(
             videoEngineInitState = videoEngineInitState,
             isUpdatingVideoEngine = isUpdatingVideoEngine,
             videoEngineStatusMessage = videoEngineStatusMessage,
+            schedulerStatusMessage = schedulerStatusMessage,
             updateState = updateState,
             onWifiToggle = viewModel::setWifiEnabled,
             onMobileToggle = viewModel::setMobileEnabled,
             onMaxThreadsChange = viewModel::setMaxThreads,
             onDownloadModeChange = viewModel::setDownloadMode,
             onAutoCheckToggle = viewModel::setAutoCheckUpdates,
+            onSchedulerToggle = viewModel::setSchedulerEnabled,
+            onScheduleStartChange = viewModel::setScheduleStartTime,
+            onScheduleEndChange = viewModel::setScheduleEndTime,
+            onWifiOnlyScheduledToggle = viewModel::setWifiOnlyScheduled,
+            onLowBatteryGuardToggle = viewModel::setLowBatteryGuardEnabled,
             onCheckForUpdates = viewModel::checkForUpdatesManually,
             onUpdateVideoEngine = viewModel::updateVideoEngine,
             onOpenDeveloperInfo = {
@@ -393,6 +465,7 @@ fun QuantumDashboardScreen(
     QualityPickerSheet(
         state = qualityPickerState,
         onSelectQuality = viewModel::startVideoQualityDownload,
+        onSelectPlaylist = viewModel::startPlaylistDownload,
         onOpenInBrowser = { url ->
             viewModel.openInBrowser(url, "Opened in Quantum Browser")
         },
@@ -523,6 +596,15 @@ private fun DownloadsListPane(
                 onSelect = viewModel::onFilterSelected
             )
         }
+        if (state.selectedFilter == DownloadFilter.COMPLETED) {
+            item {
+                CategoryFilterChipsRow(
+                    selected = state.selectedCategory,
+                    completedItems = state.completedDownloads,
+                    onSelect = viewModel::onCategorySelected
+                )
+            }
+        }
         val listItems = state.filteredDownloads
         if (listItems.isEmpty()) {
             item { EmptyDownloadsState(filter = state.selectedFilter) }
@@ -553,6 +635,7 @@ private fun DownloadRowItem(
             segments = state.segmentsByDownload[item.id].orEmpty(),
             onPause = { viewModel.pauseDownload(item.id) },
             onResume = { viewModel.resumeDownload(item.id) },
+            onRefreshLink = { viewModel.openRefreshLinkDialog(item) },
             onCancel = { viewModel.cancelDownload(item.id) },
             onDelete = { viewModel.deleteDownload(item.id) }
         )
@@ -668,6 +751,8 @@ private fun QuantumTopBar(
 private fun TelemetrySection(
     state: DashboardUiState,
     lifetimeUsage: LifetimeDataUsage,
+    speedHistory: SpeedHistory,
+    schedulerStatusMessage: String?,
     onWifiToggle: (Boolean) -> Unit,
     onMobileToggle: (Boolean) -> Unit,
     onDownloadModeChange: (DownloadMode) -> Unit
@@ -680,8 +765,37 @@ private fun TelemetrySection(
             peakSpeedBps = state.telemetry.peakSpeedBytesPerSec,
             activeThreads = state.activeThreads,
             maxThreads = state.settings.maxThreads,
-            isAggregating = state.telemetry.isAggregating
+            isAggregating = state.telemetry.isAggregating,
+            speedHistory = speedHistory
         )
+
+        if (!schedulerStatusMessage.isNullOrBlank() && schedulerStatusMessage.startsWith("Paused — Battery")) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFFFA726).copy(alpha = 0.14f))
+                    .border(1.dp, Color(0xFFFFA726).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BatteryAlert,
+                    contentDescription = null,
+                    tint = Color(0xFFFFB74D),
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = schedulerStatusMessage,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp
+                    ),
+                    color = Color(0xFFFFCC80)
+                )
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -702,7 +816,7 @@ private fun TelemetrySection(
                 modifier = Modifier.weight(1f)
             )
             NetworkInterfaceCard(
-                title = "Mobile Data",
+                title = "Mobile",
                 icon = Icons.Rounded.SignalCellularAlt,
                 accent = NeonEmerald,
                 speedBps = state.telemetry.mobileSpeedBytesPerSec,
@@ -758,6 +872,7 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .wrapContentHeight()
             .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.horizontalGradient(
@@ -779,15 +894,18 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
                 ),
                 shape = RoundedCornerShape(14.dp)
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 13.dp)
             .testTag("lifetime_data_counter_pill"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        ) {
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(32.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(ElectricViolet.copy(alpha = 0.2f)),
                 contentAlignment = Alignment.Center
@@ -796,20 +914,22 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
                     imageVector = Icons.Rounded.DataUsage,
                     contentDescription = null,
                     tint = NeonCyan,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
-            Column {
+            Column(modifier = Modifier.wrapContentHeight()) {
                 Text(
                     text = "TOTAL DOWNLOADED",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 9.5.sp,
+                        lineHeight = 13.sp,
                         letterSpacing = 0.9.sp
                     ),
                     color = QuantumTextMuted
                 )
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -818,17 +938,21 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
                         text = "Wi-Fi ${usage.formattedWifi}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.5.sp
+                            fontSize = 9.5.sp,
+                            lineHeight = 13.sp
                         ),
-                        color = NeonCyan
+                        color = NeonCyan,
+                        maxLines = 1
                     )
                     Text(
                         text = "Mobile ${usage.formattedMobile}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.5.sp
+                            fontSize = 9.5.sp,
+                            lineHeight = 13.sp
                         ),
-                        color = NeonEmerald
+                        color = NeonEmerald,
+                        maxLines = 1
                     )
                 }
             }
@@ -838,9 +962,11 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
             style = MaterialTheme.typography.titleMedium.copy(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
+                fontSize = 16.sp,
+                lineHeight = 20.sp
             ),
             color = QuantumTextPrimary,
+            maxLines = 1,
             modifier = Modifier.testTag("lifetime_data_total_value")
         )
     }
@@ -895,6 +1021,9 @@ private fun UrlInputCard(
     onClear: () -> Unit,
     onStart: () -> Unit
 ) {
+    val detectedBatchCount = remember(url) {
+        DownloadCategory.extractHttpUrls(url).size
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -908,12 +1037,13 @@ private fun UrlInputCard(
             onValueChange = onUrlChange,
             placeholder = {
                 Text(
-                    text = "Paste URL or search in Quantum Browser...",
+                    text = "Paste URL, multiple lines, or search...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = QuantumTextMuted
                 )
             },
-            singleLine = true,
+            singleLine = false,
+            maxLines = 4,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Uri,
                 imeAction = ImeAction.Go
@@ -967,8 +1097,8 @@ private fun UrlInputCard(
             onClick = onStart,
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = ElectricViolet,
-                contentColor = QuantumTextPrimary
+                containerColor = if (detectedBatchCount > 1) NeonCyan else ElectricViolet,
+                contentColor = if (detectedBatchCount > 1) QuantumObsidianDeep else QuantumTextPrimary
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -982,12 +1112,158 @@ private fun UrlInputCard(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Quantum Download",
+                text = if (detectedBatchCount > 1) {
+                    "Queue All ($detectedBatchCount links)"
+                } else {
+                    "Quantum Download"
+                },
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             )
+        }
+    }
+}
+
+@Composable
+private fun CategoryFilterChipsRow(
+    selected: DownloadCategory,
+    completedItems: List<DownloadEntity>,
+    onSelect: (DownloadCategory) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        DownloadCategory.filterChips.forEach { category ->
+            val count = if (category == DownloadCategory.ALL) {
+                completedItems.size
+            } else {
+                completedItems.count { DownloadCategory.classifyFile(it.fileName, it.mimeType) == category }
+            }
+            val isSelected = selected == category
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (isSelected) NeonCyan.copy(alpha = 0.2f) else QuantumSurface
+                    )
+                    .border(
+                        1.dp,
+                        if (isSelected) NeonCyan else QuantumBorder,
+                        RoundedCornerShape(50)
+                    )
+                    .clickable { onSelect(category) }
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .testTag("category_chip_${category.name.lowercase()}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (count > 0) "${category.label} ($count)" else category.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 10.5.sp
+                    ),
+                    color = if (isSelected) NeonCyan else QuantumTextSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipboardDetectBanner(
+    domain: String,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF161D2B))
+            .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("clipboard_detect_banner"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(NeonCyan.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Link,
+                    contentDescription = null,
+                    tint = NeonCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column {
+                Text(
+                    text = "Link detected",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.5.sp
+                    ),
+                    color = NeonCyan
+                )
+                Text(
+                    text = domain,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
+                    color = QuantumTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Button(
+                onClick = onDownload,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NeonEmerald,
+                    contentColor = QuantumObsidianDeep
+                ),
+                modifier = Modifier
+                    .height(36.dp)
+                    .testTag("clipboard_download_button")
+            ) {
+                Text(
+                    text = "Download",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("clipboard_dismiss_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.cd_clipboard_dismiss),
+                    tint = QuantumTextMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

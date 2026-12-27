@@ -40,12 +40,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FormatUtils
+import com.example.network.SpeedHistory
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElectricVioletSoft
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -68,6 +72,7 @@ fun QuantumSpeedGauge(
     activeThreads: Int,
     maxThreads: Int,
     isAggregating: Boolean,
+    speedHistory: SpeedHistory = SpeedHistory(),
     modifier: Modifier = Modifier
 ) {
     // Dynamically scale gauge ceiling so both moderate and ultra-fast speeds read clearly
@@ -423,6 +428,154 @@ fun QuantumSpeedGauge(
                     LegendDot(color = NeonEmerald, label = "Mobile")
                     LegendDot(color = ElectricViolet, label = "Total")
                 }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Live 60-Second Speed Sparkline Graph
+            SpeedSparklineCard(
+                wifiSamplesBps = speedHistory.wifiSamplesBps,
+                mobileSamplesBps = speedHistory.mobileSamplesBps
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpeedSparklineCard(
+    wifiSamplesBps: List<Long>,
+    mobileSamplesBps: List<Long>
+) {
+    val peakSample = maxOf(
+        wifiSamplesBps.maxOrNull() ?: 0L,
+        mobileSamplesBps.maxOrNull() ?: 0L,
+        256L * 1024L // minimum 0.25 MB/s ceiling so flat zero stays cleanly at bottom
+    )
+    val ceilingBps = peakSample * 1.15f
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF0C1018))
+            .border(1.dp, QuantumBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "60S LIVE SPEED",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.8.sp
+                ),
+                color = QuantumTextMuted
+            )
+            Text(
+                text = "MAX ${FormatUtils.formatSpeedMBps(peakSample)} MB/s",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 9.sp
+                ),
+                color = ElectricVioletSoft
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+            // Subtle horizontal reference grid lines
+            for (line in 1..2) {
+                val y = h * (line / 3f)
+                drawLine(
+                    color = Color(0xFF1F283A),
+                    start = Offset(0f, y),
+                    end = Offset(w, y),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dashEffect
+                )
+            }
+
+            fun buildSmoothPath(samples: List<Long>): Path {
+                val path = Path()
+                if (samples.isEmpty()) return path
+                val count = samples.size
+                val stepX = if (count > 1) w / (count - 1).toFloat() else w
+                var prevX = 0f
+                var prevY = h - ((samples.first().toFloat() / ceilingBps).coerceIn(0f, 1f) * (h - 4f)) - 2f
+                path.moveTo(prevX, prevY)
+                for (i in 1 until count) {
+                    val x = i * stepX
+                    val y = h - ((samples[i].toFloat() / ceilingBps).coerceIn(0f, 1f) * (h - 4f)) - 2f
+                    val midX = (prevX + x) * 0.5f
+                    path.cubicTo(midX, prevY, midX, y, x, y)
+                    prevX = x
+                    prevY = y
+                }
+                return path
+            }
+
+            // Combined translucent area fill under Wi-Fi / Mobile max envelope
+            if (wifiSamplesBps.size > 1) {
+                val wifiPath = buildSmoothPath(wifiSamplesBps)
+                val wifiFill = Path().apply {
+                    addPath(wifiPath)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(
+                    path = wifiFill,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            NeonCyan.copy(alpha = 0.20f),
+                            ElectricViolet.copy(alpha = 0.08f),
+                            Color.Transparent
+                        ),
+                        startY = 0f,
+                        endY = h
+                    )
+                )
+                drawPath(
+                    path = wifiPath,
+                    color = NeonCyan,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            if (mobileSamplesBps.size > 1) {
+                val mobilePath = buildSmoothPath(mobileSamplesBps)
+                val mobileFill = Path().apply {
+                    addPath(mobilePath)
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(
+                    path = mobileFill,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            NeonEmerald.copy(alpha = 0.16f),
+                            Color.Transparent
+                        ),
+                        startY = 0f,
+                        endY = h
+                    )
+                )
+                drawPath(
+                    path = mobilePath,
+                    color = NeonEmerald,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
             }
         }
     }

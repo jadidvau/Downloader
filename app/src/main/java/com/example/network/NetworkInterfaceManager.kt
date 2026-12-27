@@ -35,6 +35,11 @@ data class BoundClient(
     val client: OkHttpClient
 )
 
+data class SpeedHistory(
+    val wifiSamplesBps: List<Long> = List(NetworkInterfaceManager.HISTORY_SECONDS) { 0L },
+    val mobileSamplesBps: List<Long> = List(NetworkInterfaceManager.HISTORY_SECONDS) { 0L }
+)
+
 data class NetworkTelemetry(
     val wifiAvailable: Boolean = false,
     val mobileAvailable: Boolean = false,
@@ -67,6 +72,17 @@ class NetworkInterfaceManager(
 
     private val _telemetry = MutableStateFlow(NetworkTelemetry())
     val telemetry: StateFlow<NetworkTelemetry> = _telemetry.asStateFlow()
+
+    private val _speedHistory = MutableStateFlow(SpeedHistory())
+    val speedHistory: StateFlow<SpeedHistory> = _speedHistory.asStateFlow()
+
+    private val wifiRing = ArrayDeque<Long>(HISTORY_SECONDS).apply {
+        repeat(HISTORY_SECONDS) { addLast(0L) }
+    }
+    private val mobileRing = ArrayDeque<Long>(HISTORY_SECONDS).apply {
+        repeat(HISTORY_SECONDS) { addLast(0L) }
+    }
+    private var lastHistoryPushMs = 0L
 
     @Volatile
     private var wifiNetwork: Network? = null
@@ -421,14 +437,32 @@ class NetworkInterfaceManager(
                 val totalDisplay = (smoothedWifiBps + smoothedMobileBps + smoothedDefaultBps).toLong()
                 val rawTotal = (rawWifi + rawMobile + rawDefault).toLong()
 
+                val wifiSafe = wifiDisplay.coerceAtLeast(0L)
+                val mobileSafe = mobileDisplay.coerceAtLeast(0L)
+                val totalSafe = totalDisplay.coerceAtLeast(0L)
+
                 _telemetry.update { current ->
                     current.copy(
-                        wifiSpeedBytesPerSec = wifiDisplay.coerceAtLeast(0L),
-                        mobileSpeedBytesPerSec = mobileDisplay.coerceAtLeast(0L),
-                        totalSpeedBytesPerSec = totalDisplay.coerceAtLeast(0L),
-                        peakSpeedBytesPerSec = maxOf(current.peakSpeedBytesPerSec, totalDisplay, rawTotal),
+                        wifiSpeedBytesPerSec = wifiSafe,
+                        mobileSpeedBytesPerSec = mobileSafe,
+                        totalSpeedBytesPerSec = totalSafe,
+                        peakSpeedBytesPerSec = maxOf(current.peakSpeedBytesPerSec, totalSafe, rawTotal),
                         wifiSessionBytes = wifiTotalSessionBytes.get(),
                         mobileSessionBytes = mobileTotalSessionBytes.get()
+                    )
+                }
+
+                // Append one sample per second into the 60-second sparkline ring buffer
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastHistoryPushMs >= 1_000L) {
+                    lastHistoryPushMs = nowMs
+                    if (wifiRing.size >= HISTORY_SECONDS) wifiRing.removeFirst()
+                    if (mobileRing.size >= HISTORY_SECONDS) mobileRing.removeFirst()
+                    wifiRing.addLast(wifiSafe)
+                    mobileRing.addLast(mobileSafe)
+                    _speedHistory.value = SpeedHistory(
+                        wifiSamplesBps = wifiRing.toList(),
+                        mobileSamplesBps = mobileRing.toList()
                     )
                 }
             }
@@ -452,5 +486,6 @@ class NetworkInterfaceManager(
         const val MAX_IDLE_CONNECTIONS = 64
         const val KEEP_ALIVE_MINUTES = 5L
         const val SAMPLE_INTERVAL_MS = 280L
+        const val HISTORY_SECONDS = 60
     }
 }

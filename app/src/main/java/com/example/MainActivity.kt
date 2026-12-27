@@ -13,6 +13,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import android.content.res.Configuration
 import androidx.core.content.ContextCompat
 import com.example.ui.QuantumDashboardScreen
 import com.example.ui.QuantumViewModel
@@ -20,6 +24,7 @@ import com.example.ui.theme.QuantumTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: QuantumViewModel by viewModels()
+    private var isInPipMode by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,7 +69,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                QuantumDashboardScreen(viewModel = viewModel)
+                QuantumDashboardScreen(
+                    viewModel = viewModel,
+                    isInPipMode = isInPipMode
+                )
             }
         }
     }
@@ -75,10 +83,20 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+    }
+
     override fun onResume() {
         super.onResume()
         // If user just returned from "Install unknown apps" Settings, auto-continue installation
         viewModel.retryInstallIfPending()
+        // Safely detect newly copied download URLs for the floating neon banner
+        viewModel.checkClipboardForLink()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

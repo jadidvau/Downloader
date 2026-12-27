@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.DownloadCategory
 import com.example.data.DownloadEntity
 import com.example.data.DownloadStatus
 import com.example.data.FormatUtils
@@ -152,14 +155,17 @@ fun NetworkInterfaceCard(
                         style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
                         color = if (active) QuantumTextPrimary else QuantumTextSecondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
                 Switch(
                     checked = enabled,
                     onCheckedChange = onToggle,
-                    modifier = Modifier.testTag(testTag),
+                    modifier = Modifier
+                        .scale(0.85f)
+                        .testTag(testTag),
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color(0xFF07090D),
                         checkedTrackColor = accent,
@@ -233,6 +239,7 @@ fun ActiveDownloadCard(
     segments: List<SegmentEntity>,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onRefreshLink: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -452,6 +459,36 @@ fun ActiveDownloadCard(
                         )
                     }
                 } else if (status.isResumable) {
+                    if (status == DownloadStatus.FAILED || status == DownloadStatus.PAUSED) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(NeonCyan.copy(alpha = 0.12f))
+                                .border(1.dp, NeonCyan.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .clickable(onClick = onRefreshLink)
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("refresh_link_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Sync,
+                                contentDescription = stringResource(R.string.cd_refresh_expired_link),
+                                tint = NeonCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Refresh Link",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.sp
+                                ),
+                                color = NeonCyan
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     IconButton(
                         onClick = onResume,
                         modifier = Modifier.testTag("resume_download_${item.id}")
@@ -526,8 +563,9 @@ fun CompletedDownloadCard(
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
+                        val folderLabel = DownloadCategory.displaySubfolder(item.fileName, item.mimeType)
                         Text(
-                            text = "${FormatUtils.formatBytes(item.totalBytes)} • Verified in Downloads/",
+                            text = "${FormatUtils.formatBytes(item.totalBytes)} • $folderLabel",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 10.sp

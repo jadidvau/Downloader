@@ -8,6 +8,7 @@ import com.example.data.QuantumPreferences
 import com.example.engine.SegmentedDownloadEngine
 import com.example.engine.VideoResolver
 import com.example.network.NetworkInterfaceManager
+import com.example.scheduler.DownloadScheduler
 import com.example.service.DownloadService
 import com.example.updater.UpdateManager
 
@@ -31,6 +32,9 @@ class QuantumApp : Application() {
         private set
 
     lateinit var videoResolver: VideoResolver
+        private set
+
+    lateinit var downloadScheduler: DownloadScheduler
         private set
 
     lateinit var updateManager: UpdateManager
@@ -68,10 +72,20 @@ class QuantumApp : Application() {
         ).apply {
             initializeAsync()
         }
+        downloadScheduler = DownloadScheduler(
+            context = this,
+            preferences = preferences,
+            networkManager = networkManager,
+            downloadEngine = downloadEngine
+        ).apply {
+            startBatteryGuard()
+            syncSchedule()
+        }
         updateManager = UpdateManager(this)
     }
 
     override fun onTerminate() {
+        downloadScheduler.stopBatteryGuard()
         dataUsageTracker.stop()
         networkManager.stop()
         super.onTerminate()

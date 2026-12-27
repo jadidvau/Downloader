@@ -19,12 +19,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import android.app.TimePickerDialog
+import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Filter1
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
@@ -48,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,6 +63,7 @@ import com.example.data.LifetimeDataUsage
 import com.example.data.QuantumPreferences
 import com.example.data.QuantumSettings
 import com.example.engine.VideoEngineInitState
+import com.example.scheduler.DownloadScheduler
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElectricVioletSoft
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -80,18 +86,25 @@ fun QuantumSettingsSheet(
     videoEngineInitState: VideoEngineInitState,
     isUpdatingVideoEngine: Boolean,
     videoEngineStatusMessage: String?,
+    schedulerStatusMessage: String?,
     updateState: UpdateUiState,
     onWifiToggle: (Boolean) -> Unit,
     onMobileToggle: (Boolean) -> Unit,
     onMaxThreadsChange: (Int) -> Unit,
     onDownloadModeChange: (DownloadMode) -> Unit,
     onAutoCheckToggle: (Boolean) -> Unit,
+    onSchedulerToggle: (Boolean) -> Unit,
+    onScheduleStartChange: (Int, Int) -> Unit,
+    onScheduleEndChange: (Int, Int) -> Unit,
+    onWifiOnlyScheduledToggle: (Boolean) -> Unit,
+    onLowBatteryGuardToggle: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
     onUpdateVideoEngine: () -> Unit,
     onOpenDeveloperInfo: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -269,6 +282,140 @@ fun QuantumSettingsSheet(
                 checked = settings.autoCheckUpdates,
                 onCheckedChange = onAutoCheckToggle,
                 testTag = "settings_autocheck_switch"
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Night Download Scheduler + Wi-Fi Only + Low Battery Guard
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(QuantumObsidian)
+                    .border(1.dp, ElectricViolet.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NightlightRound,
+                            contentDescription = null,
+                            tint = ElectricVioletSoft,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Night Download Scheduler",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = QuantumTextPrimary
+                            )
+                            Text(
+                                text = "Auto-start queued files in off-peak hours",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp),
+                                color = QuantumTextMuted
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.schedulerEnabled,
+                        onCheckedChange = onSchedulerToggle,
+                        modifier = Modifier.testTag("settings_scheduler_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF07090D),
+                            checkedTrackColor = ElectricVioletSoft,
+                            uncheckedThumbColor = QuantumTextMuted,
+                            uncheckedTrackColor = Color(0xFF1E2636),
+                            uncheckedBorderColor = QuantumBorder
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TimeWindowChip(
+                        label = "START TIME",
+                        value = DownloadScheduler.formatTime12h(
+                            settings.scheduleStartHour,
+                            settings.scheduleStartMinute
+                        ),
+                        accent = NeonCyan,
+                        onClick = {
+                            TimePickerDialog(
+                                context,
+                                { _, h, m -> onScheduleStartChange(h, m) },
+                                settings.scheduleStartHour,
+                                settings.scheduleStartMinute,
+                                false
+                            ).show()
+                        },
+                        testTag = "scheduler_start_time_chip",
+                        modifier = Modifier.weight(1f)
+                    )
+                    TimeWindowChip(
+                        label = "END TIME",
+                        value = DownloadScheduler.formatTime12h(
+                            settings.scheduleEndHour,
+                            settings.scheduleEndMinute
+                        ),
+                        accent = ElectricVioletSoft,
+                        onClick = {
+                            TimePickerDialog(
+                                context,
+                                { _, h, m -> onScheduleEndChange(h, m) },
+                                settings.scheduleEndHour,
+                                settings.scheduleEndMinute,
+                                false
+                            ).show()
+                        },
+                        testTag = "scheduler_end_time_chip",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (!schedulerStatusMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = schedulerStatusMessage,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp
+                        ),
+                        color = NeonEmerald
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsSwitchRow(
+                icon = Icons.Rounded.Wifi,
+                accent = NeonCyan,
+                title = "Wi-Fi Only Scheduled Runs",
+                subtitle = "Defer scheduled downloads while on Mobile Data",
+                checked = settings.wifiOnlyScheduled,
+                onCheckedChange = onWifiOnlyScheduledToggle,
+                testTag = "settings_wifi_only_switch"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsSwitchRow(
+                icon = Icons.Rounded.BatteryAlert,
+                accent = NeonEmerald,
+                title = "Low Battery Guard (< 15%)",
+                subtitle = "Auto-pause downloads if battery drops below 15% unplugged",
+                checked = settings.lowBatteryGuardEnabled,
+                onCheckedChange = onLowBatteryGuardToggle,
+                testTag = "settings_battery_guard_switch"
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -682,6 +829,54 @@ private fun SettingsSwitchRow(
                 uncheckedTrackColor = Color(0xFF1E2636),
                 uncheckedBorderColor = QuantumBorder
             )
+        )
+    }
+}
+
+@Composable
+private fun TimeWindowChip(
+    label: String,
+    value: String,
+    accent: Color,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(QuantumSurface)
+            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .testTag(testTag)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 8.5.sp,
+                    letterSpacing = 0.7.sp
+                ),
+                color = QuantumTextMuted
+            )
+        }
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold
+            ),
+            color = QuantumTextPrimary
         )
     }
 }

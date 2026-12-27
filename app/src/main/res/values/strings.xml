@@ -40,4 +40,15 @@
     <string name="cd_dismiss_blocked_redirect">Dismiss blocked redirect notice</string>
     <string name="cd_allow_redirect">Allow blocked redirect</string>
     <string name="cd_open_in_external_browser">Open current page in external browser</string>
+    <string name="cd_refresh_expired_link">Refresh expired download link</string>
+    <string name="cd_clipboard_download">Download detected clipboard link</string>
+    <string name="cd_clipboard_dismiss">Dismiss detected clipboard link</string>
+    <string name="cd_player_back">Close player</string>
+    <string name="cd_player_pip">Enter Picture-in-Picture mode</string>
+    <string name="cd_player_fullscreen">Toggle fullscreen landscape mode</string>
+    <string name="cd_player_external">Open in external media player</string>
+    <string name="cd_player_speed">Change playback speed</string>
+    <string name="cd_scheduler_toggle">Toggle night download scheduler</string>
+    <string name="cd_wifi_only_toggle">Toggle Wi-Fi only scheduled downloads</string>
+    <string name="cd_low_battery_toggle">Toggle low battery guard</string>
 </resources>

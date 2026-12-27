@@ -1,12 +1,15 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.QuantumApp
+import com.example.data.DownloadCategory
 import com.example.data.DownloadEntity
 import com.example.data.DownloadMode
 import com.example.data.DownloadStatus
@@ -15,11 +18,13 @@ import com.example.data.LifetimeDataUsage
 import com.example.data.QuantumSettings
 import com.example.data.SegmentEntity
 import com.example.engine.DownloadRequestHeaders
+import com.example.engine.PlaylistEntryItem
 import com.example.engine.ResolvedVideoInfo
 import com.example.engine.VideoEngineInitState
 import com.example.engine.VideoQualityOption
 import com.example.engine.VideoResolver
 import com.example.network.NetworkTelemetry
+import com.example.network.SpeedHistory
 import com.example.service.DownloadService
 import com.example.ui.components.QualityPickerUiState
 import com.example.updater.ReleaseInfo
@@ -48,6 +53,16 @@ enum class DownloadFilter(val label: String) {
     COMPLETED("Done")
 }
 
+data class ClipboardSuggestion(
+    val url: String,
+    val domain: String
+)
+
+data class ActiveMediaState(
+    val item: DownloadEntity,
+    val uri: Uri
+)
+
 data class DashboardUiState(
     val downloads: List<DownloadEntity> = emptyList(),
     val segmentsByDownload: Map<Long, List<SegmentEntity>> = emptyMap(),
@@ -55,6 +70,7 @@ data class DashboardUiState(
     val settings: QuantumSettings = QuantumSettings(),
     val activeThreads: Int = 0,
     val selectedFilter: DownloadFilter = DownloadFilter.ALL,
+    val selectedCategory: DownloadCategory = DownloadCategory.ALL,
     val urlInput: String = "",
     val showSettings: Boolean = false
 ) {
@@ -67,11 +83,20 @@ data class DashboardUiState(
     val completedDownloads: List<DownloadEntity>
         get() = downloads.filter { it.downloadStatus == DownloadStatus.COMPLETED }
 
+    val filteredCompletedDownloads: List<DownloadEntity>
+        get() = if (selectedCategory == DownloadCategory.ALL) {
+            completedDownloads
+        } else {
+            completedDownloads.filter {
+                DownloadCategory.classifyFile(it.fileName, it.mimeType) == selectedCategory
+            }
+        }
+
     val filteredDownloads: List<DownloadEntity>
         get() = when (selectedFilter) {
             DownloadFilter.ALL -> downloads
             DownloadFilter.ACTIVE -> activeDownloads
-            DownloadFilter.COMPLETED -> completedDownloads
+            DownloadFilter.COMPLETED -> filteredCompletedDownloads
         }
 }
 
@@ -82,11 +107,13 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     private val downloadEngine = app.downloadEngine
     private val videoResolver = app.videoResolver
     private val dataUsageTracker = app.dataUsageTracker
+    private val downloadScheduler = app.downloadScheduler
     private val preferences = app.preferences
     private val updateManager = app.updateManager
 
     private val _urlInput = MutableStateFlow("")
     private val _selectedFilter = MutableStateFlow(DownloadFilter.ALL)
+    private val _selectedCategory = MutableStateFlow(DownloadCategory.ALL)
     private val _showSettings = MutableStateFlow(false)
     private val _showDeveloperInfo = MutableStateFlow(false)
     private val _selectedTab = MutableStateFlow(AppTab.DOWNLOADS)
@@ -94,7 +121,11 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     private val _qualityPickerState = MutableStateFlow<QualityPickerUiState>(QualityPickerUiState.Hidden)
     private val _isUpdatingVideoEngine = MutableStateFlow(false)
     private val _videoEngineStatusMessage = MutableStateFlow<String?>(null)
+    private val _clipboardSuggestion = MutableStateFlow<ClipboardSuggestion?>(null)
+    private val _refreshLinkTarget = MutableStateFlow<DownloadEntity?>(null)
+    private val _activeMediaState = MutableStateFlow<ActiveMediaState?>(null)
 
+    private var lastDismissedClipboardUrl: String? = null
     private var activeResolveJob: Job? = null
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -105,10 +136,15 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     val pendingBrowserUrl: StateFlow<String?> = _pendingBrowserUrl.asStateFlow()
     val updateState: StateFlow<UpdateUiState> = updateManager.state
     val lifetimeDataUsage: StateFlow<LifetimeDataUsage> = dataUsageTracker.usage
+    val speedHistory: StateFlow<SpeedHistory> = networkManager.speedHistory
+    val schedulerStatusMessage: StateFlow<String?> = downloadScheduler.statusMessage
     val qualityPickerState: StateFlow<QualityPickerUiState> = _qualityPickerState.asStateFlow()
     val videoEngineInitState: StateFlow<VideoEngineInitState> = videoResolver.initState
     val isUpdatingVideoEngine: StateFlow<Boolean> = _isUpdatingVideoEngine.asStateFlow()
     val videoEngineStatusMessage: StateFlow<String?> = _videoEngineStatusMessage.asStateFlow()
+    val clipboardSuggestion: StateFlow<ClipboardSuggestion?> = _clipboardSuggestion.asStateFlow()
+    val refreshLinkTarget: StateFlow<DownloadEntity?> = _refreshLinkTarget.asStateFlow()
+    val activeMediaState: StateFlow<ActiveMediaState?> = _activeMediaState.asStateFlow()
 
     init {
         // When direct HTTP Range hits an HTML page, try yt-dlp first; fall back to Quantum Browser if no video found
@@ -126,10 +162,27 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+        viewModelScope.launch {
+            downloadScheduler.guardEvents.collect { message ->
+                _events.tryEmit(message)
+            }
+        }
     }
 
-    private val localUiFlow = combine(_urlInput, _selectedFilter, _showSettings) { url, filter, settings ->
-        Triple(url, filter, settings)
+    private data class LocalUiSlice(
+        val url: String,
+        val filter: DownloadFilter,
+        val category: DownloadCategory,
+        val showSettings: Boolean
+    )
+
+    private val localUiFlow = combine(
+        _urlInput,
+        _selectedFilter,
+        _selectedCategory,
+        _showSettings
+    ) { url, filter, category, settings ->
+        LocalUiSlice(url, filter, category, settings)
     }
 
     val uiState: StateFlow<DashboardUiState> = combine(
@@ -147,8 +200,7 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         val telemetry = values[2] as NetworkTelemetry
         val settings = values[3] as QuantumSettings
         val activeThreads = values[4] as Int
-        @Suppress("UNCHECKED_CAST")
-        val (url, filter, showSettings) = values[5] as Triple<String, DownloadFilter, Boolean>
+        val local = values[5] as LocalUiSlice
 
         DashboardUiState(
             downloads = downloads,
@@ -156,9 +208,10 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
             telemetry = telemetry,
             settings = settings,
             activeThreads = activeThreads,
-            selectedFilter = filter,
-            urlInput = url,
-            showSettings = showSettings
+            selectedFilter = local.filter,
+            selectedCategory = local.category,
+            urlInput = local.url,
+            showSettings = local.showSettings
         )
     }.stateIn(
         scope = viewModelScope,
@@ -193,8 +246,69 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         _selectedFilter.value = filter
     }
 
+    fun onCategorySelected(category: DownloadCategory) {
+        _selectedCategory.value = category
+    }
+
     fun setSettingsVisible(visible: Boolean) {
         _showSettings.value = visible
+    }
+
+    fun checkClipboardForLink() {
+        runCatching {
+            val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            if (!cm.hasPrimaryClip()) return
+            val text = cm.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()?.trim().orEmpty()
+            val url = DownloadCategory.extractHttpUrls(text).firstOrNull() ?: return
+            if (url == lastDismissedClipboardUrl) return
+            val domain = Uri.parse(url).host?.removePrefix("www.").orEmpty().ifBlank { "Link" }
+            _clipboardSuggestion.value = ClipboardSuggestion(url = url, domain = domain)
+        }
+    }
+
+    fun dismissClipboardSuggestion() {
+        lastDismissedClipboardUrl = _clipboardSuggestion.value?.url
+        _clipboardSuggestion.value = null
+    }
+
+    fun downloadClipboardSuggestion() {
+        val suggestion = _clipboardSuggestion.value ?: return
+        lastDismissedClipboardUrl = suggestion.url
+        _clipboardSuggestion.value = null
+        handleIncomingExternalLink(suggestion.url, isViewAction = false)
+    }
+
+    fun openRefreshLinkDialog(item: DownloadEntity) {
+        _refreshLinkTarget.value = item
+    }
+
+    fun dismissRefreshLinkDialog() {
+        _refreshLinkTarget.value = null
+    }
+
+    fun submitRefreshedLink(
+        newUrl: String,
+        cookie: String?,
+        userAgent: String?,
+        referer: String?
+    ) {
+        val target = _refreshLinkTarget.value ?: return
+        _refreshLinkTarget.value = null
+        viewModelScope.launch {
+            downloadEngine.refreshDownloadLink(
+                downloadId = target.id,
+                newUrl = newUrl,
+                cookie = cookie,
+                userAgent = userAgent,
+                referer = referer
+            )
+            _events.tryEmit("Link refreshed — resuming ${target.fileName} from saved progress")
+        }
+    }
+
+    fun openRefreshInBrowser(url: String) {
+        _refreshLinkTarget.value = null
+        openInBrowser(url, "Grab the fresh download link to resume without restarting")
     }
 
     fun setDeveloperInfoVisible(visible: Boolean) {
@@ -245,9 +359,41 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         preferences.setAutoCheckUpdates(enabled)
     }
 
+    fun setSchedulerEnabled(enabled: Boolean) {
+        preferences.setSchedulerEnabled(enabled)
+        downloadScheduler.syncSchedule()
+    }
+
+    fun setScheduleStartTime(hour: Int, minute: Int) {
+        preferences.setScheduleStartTime(hour, minute)
+        downloadScheduler.syncSchedule()
+    }
+
+    fun setScheduleEndTime(hour: Int, minute: Int) {
+        preferences.setScheduleEndTime(hour, minute)
+        downloadScheduler.syncSchedule()
+    }
+
+    fun setWifiOnlyScheduled(enabled: Boolean) {
+        preferences.setWifiOnlyScheduled(enabled)
+        downloadScheduler.syncSchedule()
+    }
+
+    fun setLowBatteryGuardEnabled(enabled: Boolean) {
+        preferences.setLowBatteryGuardEnabled(enabled)
+        downloadScheduler.syncSchedule()
+    }
+
     fun startDownloadFromInput() {
         val raw = _urlInput.value.trim()
-        if (!isValidDirectUrl(raw)) {
+        val batchUrls = DownloadCategory.extractHttpUrls(raw)
+        if (batchUrls.size > 1) {
+            _urlInput.value = ""
+            enqueueBatchUrls(batchUrls)
+            return
+        }
+        val candidate = batchUrls.firstOrNull() ?: raw
+        if (!isValidDirectUrl(candidate)) {
             // If user typed plain search terms or a domain without scheme, jump straight to Browser!
             if (raw.isNotBlank()) {
                 _urlInput.value = ""
@@ -258,12 +404,32 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         _urlInput.value = ""
-        if (VideoResolver.isSupportedVideoPlatform(raw)) {
-            resolveVideoUrl(raw)
+        if (VideoResolver.isSupportedVideoPlatform(candidate)) {
+            resolveVideoUrl(candidate)
             return
         }
-        DownloadService.startDownload(app, raw)
+        DownloadService.startDownload(app, candidate)
         _events.tryEmit("Quantum engine started (${preferences.settings.value.maxThreads} max threads)")
+    }
+
+    fun enqueueBatchUrls(urls: List<String>) {
+        if (urls.isEmpty()) return
+        viewModelScope.launch {
+            var queuedCount = 0
+            urls.forEach { url ->
+                if (isValidDirectUrl(url)) {
+                    if (VideoResolver.isSupportedVideoPlatform(url) && urls.size == 1) {
+                        resolveVideoUrl(url)
+                    } else {
+                        DownloadService.startDownload(app, url)
+                        queuedCount++
+                    }
+                }
+            }
+            if (queuedCount > 0) {
+                _events.tryEmit("Queued $queuedCount links in Quantum engine")
+            }
+        }
     }
 
     fun resolveVideoUrl(url: String) {
@@ -296,6 +462,27 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
                 _events.tryEmit("Downloading ${info.platformName} • $label")
             }.onFailure { err ->
                 _events.tryEmit(err.message ?: "Failed to start video download")
+            }
+        }
+    }
+
+    fun startPlaylistDownload(
+        info: ResolvedVideoInfo,
+        option: VideoQualityOption,
+        selectedEntries: List<PlaylistEntryItem>
+    ) {
+        _qualityPickerState.value = QualityPickerUiState.Hidden
+        if (selectedEntries.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                videoResolver.startPlaylistDownload(info, selectedEntries, option)
+            }.onSuccess {
+                _selectedTab.value = AppTab.DOWNLOADS
+                _selectedFilter.value = DownloadFilter.ALL
+                val label = if (option.isAudioOnly) "MP3" else option.label
+                _events.tryEmit("Queued ${selectedEntries.size} playlist items ($label)")
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Failed to queue playlist")
             }
         }
     }
@@ -407,6 +594,20 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
             _events.tryEmit("File not found in Downloads/")
             return
         }
+        // Play video/audio inside the built-in Media3 QuantumPlayerScreen
+        if (DownloadCategory.isPlayableMedia(item.fileName, item.mimeType)) {
+            _activeMediaState.value = ActiveMediaState(item = item, uri = uri)
+            return
+        }
+        openMediaExternally(item)
+    }
+
+    fun openMediaExternally(item: DownloadEntity) {
+        val uri = resolveShareableUri(item)
+        if (uri == null) {
+            _events.tryEmit("File not found in Downloads/")
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, item.mimeType.ifBlank { "*/*" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -416,6 +617,10 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
             .onFailure {
                 _events.tryEmit("No app installed to open ${item.fileName}")
             }
+    }
+
+    fun closePlayer() {
+        _activeMediaState.value = null
     }
 
     fun shareDownloadedFile(item: DownloadEntity) {
