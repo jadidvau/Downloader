@@ -14,6 +14,7 @@ import com.example.stream.CustomSourceType
 import com.example.stream.CustomStreamSource
 import com.example.stream.InstalledAddon
 import com.example.stream.ResolvedAddonStream
+import com.example.stream.StreamCacheProvider
 import com.example.stream.StreamItem
 import com.example.stream.StreamSubTab
 import com.example.stream.StreamType
@@ -762,8 +763,8 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
             val shouldBypassDirect = forceFreshAddonLookup &&
                 !item.isCustomSource &&
                 (!item.imdbId.isNullOrBlank() || !item.archiveIdentifier.isNullOrBlank())
-            if (!shouldBypassDirect && !item.directUrl.isNullOrBlank()) {
-                onResolved(item.directUrl, item.streamType, emptyMap())
+            if (!shouldBypassDirect && StreamCacheProvider.isPlayableStreamUrl(item.directUrl)) {
+                onResolved(item.directUrl!!, item.streamType, emptyMap())
                 return@launch
             }
             _uiState.update { it.copy(isResolvingStream = true) }
@@ -771,18 +772,26 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 repo.resolvePlayableStreamUrl(item)
                     .onSuccess { (url, type) ->
                         _uiState.update { it.copy(isResolvingStream = false) }
-                        onResolved(url, type, emptyMap())
+                        if (StreamCacheProvider.isPlayableStreamUrl(url)) {
+                            onResolved(url, type, emptyMap())
+                        } else {
+                            onNoDirectStream?.invoke(item)
+                                ?: _events.tryEmit("No playable stream source found for ${item.title}")
+                        }
                     }
                     .onFailure { err ->
                         _uiState.update { it.copy(isResolvingStream = false) }
-                        _events.tryEmit(err.message ?: "Could not resolve playable stream")
+                        onNoDirectStream?.invoke(item)
+                            ?: _events.tryEmit(err.message ?: "Could not resolve playable stream")
                     }
                 return@launch
             }
             if (!item.imdbId.isNullOrBlank()) {
                 val streams = addonManager.fetchStreamsFromAllAddons(item.mediaType, item.imdbId)
                 _uiState.update { it.copy(isResolvingStream = false) }
-                val playable = streams.firstOrNull { !it.isExternal }
+                val playable = streams.firstOrNull {
+                    !it.isExternal && StreamCacheProvider.isPlayableStreamUrl(it.url)
+                }
                 if (playable != null) {
                     onResolved(playable.url, playable.streamType, playable.headers)
                 } else {
@@ -792,7 +801,8 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             _uiState.update { it.copy(isResolvingStream = false) }
-            _events.tryEmit("No playable stream source found for ${item.title}")
+            onNoDirectStream?.invoke(item)
+                ?: _events.tryEmit("No playable stream source found for ${item.title}")
         }
     }
 }

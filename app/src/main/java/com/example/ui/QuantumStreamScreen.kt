@@ -770,7 +770,7 @@ fun QuantumStreamScreen(
     }
 
     // Missing / Invalid Direct Stream Source Dialog (prevents black 0.0 MB/s screen)
-    missingSourceItem?.let { targetItem ->
+    missingSourceItem?.let {
         AlertDialog(
             onDismissRequest = {
                 missingSourceItem = null
@@ -782,14 +782,14 @@ fun QuantumStreamScreen(
             shape = RoundedCornerShape(18.dp),
             title = {
                 Text(
-                    text = "No Stream Source Linked",
+                    text = "No Stream Source",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "No direct stream source is linked for this title yet. Add a legal M3U/MP4/HLS source in Manage Sources or search in Browser.",
+                        text = "No direct stream URL is linked for this title. Choose a legal Public Domain movie, add your own M3U/MP4/HLS source in Addons, or play a downloaded file.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = StreamColors.TextSecondary
                     )
@@ -807,37 +807,43 @@ fun QuantumStreamScreen(
                     onClick = {
                         missingSourceItem = null
                         missingSourceReason = null
-                        showSourcesSheet = true
+                        showAddons = true
                     },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = StreamColors.Crimson,
                         contentColor = StreamColors.TextPrimary
                     ),
-                    modifier = Modifier.testTag("stream_missing_manage_sources_button")
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("stream_missing_addons_button")
                 ) {
-                    Text(text = "Manage Sources", fontWeight = FontWeight.Bold)
+                    Text(text = "Addons", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(
                         onClick = {
-                            val title = targetItem.title
                             missingSourceItem = null
                             missingSourceReason = null
                             closeDetail()
-                            onSearchInBrowser(title)
+                            onOpenDownloads()
                         },
-                        modifier = Modifier.testTag("stream_missing_browser_button")
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stream_missing_downloads_button")
                     ) {
-                        Text(text = "Browser", color = StreamColors.TextPrimary)
+                        Text(text = "Downloads", color = StreamColors.TextPrimary)
                     }
                     TextButton(
                         onClick = {
                             missingSourceItem = null
                             missingSourceReason = null
-                        }
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stream_missing_close_button")
                     ) {
                         Text(text = "Close", color = StreamColors.TextSecondary)
                     }

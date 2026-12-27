@@ -118,10 +118,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -244,6 +246,9 @@ fun QuantumPlayerScreen(
     var playbackErrorTitle by remember(mediaUri) { mutableStateOf<String?>(null) }
     var playbackErrorDetail by remember(mediaUri) { mutableStateOf<String?>(null) }
     var playbackErrorCode by remember(mediaUri) { mutableIntStateOf(0) }
+    val errorHost = remember(mediaUri) {
+        mediaUri.host?.removePrefix("www.")?.takeIf { it.isNotBlank() }
+    }
     var stripRefererFallback by remember(mediaUri) { mutableStateOf(false) }
     var triedNoRefererFallback by remember(mediaUri) { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(savedPositionMs) }
@@ -879,6 +884,7 @@ fun QuantumPlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .zIndex(10f)
                     .padding(horizontal = 24.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color(0xEE141418))
@@ -904,14 +910,31 @@ fun QuantumPlayerScreen(
                 Text(
                     text = playbackErrorTitle.orEmpty(),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = QuantumTextPrimary
+                    color = QuantumTextPrimary,
+                    textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = playbackErrorDetail.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = QuantumTextSecondary
+                    color = QuantumTextSecondary,
+                    textAlign = TextAlign.Center
                 )
+                if (!errorHost.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Source: $errorHost",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = QuantumTextMuted,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("player_error_source_host")
+                    )
+                }
                 Spacer(modifier = Modifier.height(18.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1225,7 +1248,7 @@ fun QuantumPlayerScreen(
                     }
 
                     // Center Frosted Playback Controls (-10s • Play/Pause • +10s)
-                    if (!isBuffering) {
+                    if (!isBuffering && playbackErrorTitle == null) {
                         Row(
                             modifier = Modifier.align(Alignment.Center),
                             verticalAlignment = Alignment.CenterVertically,
