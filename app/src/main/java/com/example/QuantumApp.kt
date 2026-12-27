@@ -1,10 +1,15 @@
 package com.example
 
 import android.app.Application
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import com.example.data.DataUsageTracker
 import com.example.data.DownloadDatabase
 import com.example.data.DownloadRepository
@@ -18,10 +23,13 @@ import com.example.stream.AddonManager
 import com.example.stream.StreamCatalogRepository
 import com.example.stream.StreamStore
 import com.example.updater.UpdateManager
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+@UnstableApi
 class QuantumApp : Application(), ImageLoaderFactory {
     lateinit var preferences: QuantumPreferences
         private set
@@ -50,6 +58,9 @@ class QuantumApp : Application(), ImageLoaderFactory {
     lateinit var streamStore: StreamStore
         private set
 
+    lateinit var streamOkHttpClient: OkHttpClient
+        private set
+
     lateinit var addonManager: AddonManager
         private set
 
@@ -59,9 +70,41 @@ class QuantumApp : Application(), ImageLoaderFactory {
     lateinit var updateManager: UpdateManager
         private set
 
+    var mediaCache: SimpleCache? = null
+        private set
+
     override fun onCreate() {
         super.onCreate()
         DownloadService.ensureNotificationChannel(this)
+
+        val streamDispatcher = Dispatcher().apply {
+            maxRequests = 48
+            maxRequestsPerHost = 16
+        }
+        streamOkHttpClient = OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
+            .dispatcher(streamDispatcher)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                    )
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
+
+        mediaCache = runCatching {
+            val cacheDir = File(cacheDir, "quantum_media_cache").apply { mkdirs() }
+            val evictor = LeastRecentlyUsedCacheEvictor(100L * 1024L * 1024L)
+            SimpleCache(cacheDir, evictor, StandaloneDatabaseProvider(this))
+        }.getOrNull()
 
         preferences = QuantumPreferences(this)
         dataUsageTracker = DataUsageTracker(this)
@@ -103,7 +146,7 @@ class QuantumApp : Application(), ImageLoaderFactory {
         streamStore = StreamStore(this)
         addonManager = AddonManager(
             context = this,
-            networkManager = networkManager
+            httpClient = streamOkHttpClient
         )
         streamCatalogRepository = StreamCatalogRepository(
             context = this,
@@ -114,17 +157,9 @@ class QuantumApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
-        val imageHttpClient = OkHttpClient.Builder()
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+        val imageHttpClient = streamOkHttpClient.newBuilder()
             .addInterceptor { chain ->
                 val req = chain.request().newBuilder()
-                    .header(
-                        "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                    )
                     .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                     .build()
                 chain.proceed(req)
@@ -141,15 +176,20 @@ class QuantumApp : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "quantum_image_cache"))
-                    .maxSizeBytes(100L * 1024L * 1024L)
+                    .maxSizeBytes(150L * 1024L * 1024L)
                     .build()
             }
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .allowRgb565(true)
             .respectCacheHeaders(false)
             .crossfade(true)
             .build()
     }
 
     override fun onTerminate() {
+        runCatching { mediaCache?.release() }
+        mediaCache = null
         downloadScheduler.stopBatteryGuard()
         dataUsageTracker.stop()
         networkManager.stop()

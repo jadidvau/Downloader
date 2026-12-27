@@ -124,11 +124,15 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.QuantumApp
 import com.example.R
 import com.example.data.DownloadCategory
 import com.example.data.DownloadEntity
@@ -293,24 +297,32 @@ fun QuantumPlayerScreen(
     val exoPlayer = remember(mediaUri) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // minBufferMs
-                50_000, // maxBufferMs
-                1_500,  // bufferForPlaybackMs
-                2_500   // bufferForPlaybackAfterRebufferMs
+                10_000, // minBufferMs
+                45_000, // maxBufferMs
+                1_000,  // bufferForPlaybackMs
+                2_000   // bufferForPlaybackAfterRebufferMs
             )
             .build()
-        ExoPlayer.Builder(context)
+        val appCache = (context.applicationContext as? QuantumApp)?.mediaCache
+        val builder = ExoPlayer.Builder(context)
             .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
-            .build()
-            .apply {
-                setMediaItem(buildMediaItem(null))
-                if (savedPositionMs > 0L) {
-                    seekTo(savedPositionMs)
-                }
-                prepare()
-                playWhenReady = true
+        if (isRemoteStream && appCache != null) {
+            val upstreamFactory = DefaultDataSource.Factory(context)
+            val cacheDataSourceFactory = CacheDataSource.Factory()
+                .setCache(appCache)
+                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+        }
+        builder.build().apply {
+            setMediaItem(buildMediaItem(null))
+            if (savedPositionMs > 0L) {
+                seekTo(savedPositionMs)
             }
+            prepare()
+            playWhenReady = true
+        }
     }
 
     val externalSubtitleLauncher = rememberLauncherForActivityResult(

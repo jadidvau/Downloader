@@ -3,7 +3,12 @@ package com.example.ui.stream
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.QuantumApp
+import com.example.stream.BuiltInCatalogs
+import com.example.stream.CatalogOption
 import com.example.stream.CustomSourceType
 import com.example.stream.CustomStreamSource
 import com.example.stream.InstalledAddon
@@ -33,6 +38,13 @@ data class StreamUiState(
     val sciFiMystery: List<StreamItem> = emptyList(),
     val documentaries: List<StreamItem> = emptyList(),
     val extraAddonRows: List<Pair<String, List<StreamItem>>> = emptyList(),
+    val catalogOptions: List<CatalogOption> = BuiltInCatalogs.all,
+    val selectedCatalog: CatalogOption = BuiltInCatalogs.all.first(),
+    val selectedCatalogItems: List<StreamItem> = emptyList(),
+    val isLoadingSelectedCatalog: Boolean = false,
+    val isLoadingNextPage: Boolean = false,
+    val selectedCatalogPage: Int = 0,
+    val canLoadMoreSelectedCatalog: Boolean = true,
     val customItems: List<StreamItem> = emptyList(),
     val myList: List<StreamItem> = emptyList(),
     val continueWatching: List<WatchProgress> = emptyList(),
@@ -60,7 +72,7 @@ data class StreamUiState(
         get() = installedAddons.count { it.isEnabled }
 
     val allLoadedItems: List<StreamItem>
-        get() = (popularMovies + popularSeries + topRatedMovies + customItems + top10 + classicCinema + sciFiMystery + documentaries)
+        get() = (selectedCatalogItems + popularMovies + popularSeries + topRatedMovies + customItems + top10 + classicCinema + sciFiMystery + documentaries)
             .distinctBy { it.id }
 }
 
@@ -78,8 +90,10 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
 
     private var searchJob: Job? = null
     private var detailJob: Job? = null
+    private var selectedCatalogJob: Job? = null
     private var loadedSourcesSnapshot: List<CustomStreamSource> = emptyList()
     private var loadedAddonsKey: String = ""
+    private var restoredCatalogId: String? = null
 
     init {
         viewModelScope.launch {
@@ -103,26 +117,166 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
+            store.selectedCatalogId.collect { savedId ->
+                if (restoredCatalogId == savedId) return@collect
+                restoredCatalogId = savedId
+                val option = _uiState.value.catalogOptions.firstOrNull { it.id == savedId }
+                    ?: BuiltInCatalogs.all.first()
+                _uiState.update { it.copy(selectedCatalog = option) }
+                if (option.id != BuiltInCatalogs.DEFAULT_ID) {
+                    loadSelectedCatalog(option, forceRefresh = false)
+                }
+            }
+        }
+        viewModelScope.launch {
             addonManager.addons.collect { addons ->
                 val newKey = addons.joinToString("|") { "${it.id}:${it.isEnabled}:${it.orderIndex}" }
-                _uiState.update { it.copy(installedAddons = addons) }
+                val options = addonManager.buildCatalogOptions(addons)
+                _uiState.update { state ->
+                    val currentOpt = options.firstOrNull { it.id == state.selectedCatalog.id }
+                        ?: options.first()
+                    state.copy(
+                        installedAddons = addons,
+                        catalogOptions = options,
+                        selectedCatalog = currentOpt
+                    )
+                }
                 if (loadedAddonsKey.isNotEmpty() && newKey != loadedAddonsKey) {
                     refreshCatalog(forceRefresh = false)
                 }
                 loadedAddonsKey = newKey
             }
         }
-        refreshCatalog(forceRefresh = false)
+        // Stale-while-revalidate: render cached snapshot in ~0ms first, then revalidate in background
+        viewModelScope.launch {
+            val cached = repo.loadCachedSnapshot()
+            if (cached != null) {
+                preloadTopPosters(cached.top10.ifEmpty { cached.popularMovies })
+                _uiState.update {
+                    it.copy(
+                        featuredItem = cached.featuredItem ?: it.featuredItem,
+                        top10 = cached.top10,
+                        popularMovies = cached.popularMovies,
+                        popularSeries = cached.popularSeries,
+                        topRatedMovies = cached.topRatedMovies,
+                        isLoading = false
+                    )
+                }
+            }
+            refreshCatalog(forceRefresh = false, showSpinner = cached == null)
+        }
     }
 
-    fun refreshCatalog(forceRefresh: Boolean = false) {
+    fun selectCatalog(option: CatalogOption) {
+        _uiState.update {
+            it.copy(
+                selectedCatalog = option,
+                selectedCatalogPage = 0,
+                canLoadMoreSelectedCatalog = true
+            )
+        }
+        restoredCatalogId = option.id
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            store.setSelectedCatalogId(option.id)
+        }
+        if (option.id == BuiltInCatalogs.DEFAULT_ID) {
+            _uiState.update { it.copy(selectedCatalogItems = emptyList(), isLoadingSelectedCatalog = false) }
+            return
+        }
+        loadSelectedCatalog(option, forceRefresh = false)
+    }
+
+    private fun loadSelectedCatalog(option: CatalogOption, forceRefresh: Boolean) {
+        selectedCatalogJob?.cancel()
+        selectedCatalogJob = viewModelScope.launch {
+            // 0ms stale-while-revalidate cache read first
+            val cached = if (!forceRefresh) repo.loadSelectedCatalogCached(option) else null
+            if (cached != null && cached.items.isNotEmpty()) {
+                val slice = cached.items.take(24)
+                preloadTopPosters(slice)
+                _uiState.update {
+                    it.copy(
+                        selectedCatalogItems = slice,
+                        isLoadingSelectedCatalog = false,
+                        selectedCatalogPage = 0,
+                        canLoadMoreSelectedCatalog = cached.items.size >= 16
+                    )
+                }
+                if (!cached.isStale) return@launch
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isLoadingSelectedCatalog = true,
+                        selectedCatalogItems = emptyList()
+                    )
+                }
+            }
+
+            runCatching {
+                repo.loadSelectedCatalogPage(
+                    option = option,
+                    page = 0,
+                    pageSize = 24,
+                    forceRefresh = forceRefresh || cached?.isStale == true
+                )
+            }.onSuccess { items ->
+                preloadTopPosters(items)
+                _uiState.update {
+                    it.copy(
+                        selectedCatalogItems = items,
+                        isLoadingSelectedCatalog = false,
+                        selectedCatalogPage = 0,
+                        canLoadMoreSelectedCatalog = items.size >= 16
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoadingSelectedCatalog = false) }
+                if (cached == null) {
+                    _events.tryEmit(err.message ?: "Failed to load ${option.label}")
+                }
+            }
+        }
+    }
+
+    fun loadNextPageForSelectedCatalog() {
+        val state = _uiState.value
+        if (state.selectedCatalog.id == BuiltInCatalogs.DEFAULT_ID) return
+        if (state.isLoadingSelectedCatalog || state.isLoadingNextPage || !state.canLoadMoreSelectedCatalog) return
+
+        val nextPage = state.selectedCatalogPage + 1
+        val option = state.selectedCatalog
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingNextPage = true) }
+            runCatching {
+                repo.loadSelectedCatalogPage(option = option, page = nextPage, pageSize = 24)
+            }.onSuccess { more ->
+                val merged = (state.selectedCatalogItems + more).distinctBy { it.id }
+                val addedCount = merged.size - state.selectedCatalogItems.size
+                _uiState.update {
+                    it.copy(
+                        selectedCatalogItems = merged,
+                        selectedCatalogPage = nextPage,
+                        isLoadingNextPage = false,
+                        canLoadMoreSelectedCatalog = addedCount > 0 && more.isNotEmpty()
+                    )
+                }
+            }.onFailure {
+                _uiState.update { it.copy(isLoadingNextPage = false, canLoadMoreSelectedCatalog = false) }
+            }
+        }
+    }
+
+    fun refreshCatalog(forceRefresh: Boolean = false, showSpinner: Boolean = true) {
+        viewModelScope.launch {
+            if (showSpinner) {
+                _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            }
             if (forceRefresh) {
                 addonManager.clearJsonCache()
             }
             runCatching { repo.loadCatalog(forceRefresh = forceRefresh) }
                 .onSuccess { snapshot ->
+                    preloadTopPosters(snapshot.top10.ifEmpty { snapshot.popularMovies })
                     val empty = snapshot.top10.isEmpty() &&
                         snapshot.popularMovies.isEmpty() &&
                         snapshot.popularSeries.isEmpty() &&
@@ -131,17 +285,19 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                         snapshot.documentaries.isEmpty()
                     _uiState.update {
                         it.copy(
-                            featuredItem = snapshot.featuredItem,
-                            top10 = snapshot.top10,
-                            popularMovies = snapshot.popularMovies,
-                            popularSeries = snapshot.popularSeries,
-                            topRatedMovies = snapshot.topRatedMovies,
-                            classicCinema = snapshot.classicCinema,
-                            sciFiMystery = snapshot.sciFiMystery,
-                            documentaries = snapshot.documentaries,
+                            featuredItem = snapshot.featuredItem ?: it.featuredItem,
+                            top10 = snapshot.top10.ifEmpty { it.top10 },
+                            popularMovies = snapshot.popularMovies.ifEmpty { it.popularMovies },
+                            popularSeries = snapshot.popularSeries.ifEmpty { it.popularSeries },
+                            topRatedMovies = snapshot.topRatedMovies.ifEmpty { it.topRatedMovies },
+                            classicCinema = snapshot.classicCinema.ifEmpty { it.classicCinema },
+                            sciFiMystery = snapshot.sciFiMystery.ifEmpty { it.sciFiMystery },
+                            documentaries = snapshot.documentaries.ifEmpty { it.documentaries },
                             extraAddonRows = snapshot.extraAddonRows,
                             isLoading = false,
-                            errorMessage = if (empty) "Unable to reach catalogs. Check your connection or enabled addons." else null
+                            errorMessage = if (empty && it.top10.isEmpty()) {
+                                "Unable to reach catalogs. Check your connection or enabled addons."
+                            } else null
                         )
                     }
                 }
@@ -149,10 +305,27 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = err.message ?: "Failed to load Stream Hub catalogs"
+                            errorMessage = if (it.top10.isEmpty()) {
+                                err.message ?: "Failed to load Stream Hub catalogs"
+                            } else null
                         )
                     }
                 }
+        }
+    }
+
+    private fun preloadTopPosters(items: List<StreamItem>) {
+        val loader = app.imageLoader
+        items.take(6).forEach { item ->
+            val url = item.posterUrl.takeIf { it.isNotBlank() } ?: return@forEach
+            val request = ImageRequest.Builder(app)
+                .data(url)
+                .size(300, 450)
+                .allowRgb565(true)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .build()
+            loader.enqueue(request)
         }
     }
 
@@ -163,7 +336,7 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 .onSuccess { addon ->
                     _uiState.update { it.copy(isInstallingAddon = false, addonInstallError = null) }
                     _events.tryEmit("Installed addon: ${addon.name} v${addon.version}")
-                    refreshCatalog(forceRefresh = false)
+                    refreshCatalog(forceRefresh = false, showSpinner = false)
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -211,7 +384,6 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         detailJob = viewModelScope.launch {
-            // Enrich metadata from Stremio /meta/{type}/{id}.json if applicable
             if (!item.imdbId.isNullOrBlank()) {
                 launch {
                     val enriched = addonManager.fetchMeta(item)
@@ -223,7 +395,6 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
-                // Query ALL enabled stream-providing addons in parallel
                 _uiState.update { it.copy(isLoadingDetailStreams = true) }
                 val addonStreams = addonManager.fetchStreamsFromAllAddons(
                     type = item.mediaType,
@@ -419,7 +590,6 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 return@launch
             }
-            // Cinemeta / Stremio catalog item: query enabled stream addons in parallel
             if (!item.imdbId.isNullOrBlank()) {
                 val streams = addonManager.fetchStreamsFromAllAddons(item.mediaType, item.imdbId)
                 _uiState.update { it.copy(isResolvingStream = false) }

@@ -126,3 +126,63 @@ data class ResolvedAddonStream(
     val qualityLabel: String = "HD",
     val isExternal: Boolean = false
 )
+
+data class CatalogOption(
+    val id: String,
+    val label: String,
+    val group: String,
+    val mediaType: String = "movie",
+    val addonId: String = AddonManager.CINEMETA_ID,
+    val catalogId: String = "top",
+    val searchQuery: String? = null,
+    val genreFilter: String? = null,
+    val isDynamicAddonCatalog: Boolean = false
+)
+
+object BuiltInCatalogs {
+    const val DEFAULT_ID = "core_popular"
+
+    val all: List<CatalogOption> = listOf(
+        // Core
+        CatalogOption("core_popular", "Popular", "Core", "movie", AddonManager.CINEMETA_ID, "top"),
+        CatalogOption("core_new", "New", "Core", "movie", AddonManager.CINEMETA_ID, "year"),
+        CatalogOption("core_featured", "Featured", "Core", "movie", AddonManager.CINEMETA_ID, "imdbRating"),
+        CatalogOption("core_trending", "Most Trending", "Core", "series", AddonManager.CINEMETA_ID, "top"),
+        CatalogOption("core_recommended", "Recommended", "Core", "series", AddonManager.CINEMETA_ID, "imdbRating"),
+        CatalogOption("core_public_domain", "Public Domain Movies", "Core", "movie", AddonManager.ARCHIVE_ADDON_ID, "classic_movies"),
+
+        // IMDb
+        CatalogOption("imdb_popular", "IMDb Popular Movies", "IMDb", "movie", AddonManager.CINEMETA_ID, "top"),
+        CatalogOption("imdb_trending", "IMDb Trending Movies", "IMDb", "movie", AddonManager.CINEMETA_ID, "year"),
+        CatalogOption("imdb_top_rated", "IMDb Top Rated Movies", "IMDb", "movie", AddonManager.CINEMETA_ID, "imdbRating"),
+
+        // OTT Discovery (metadata)
+        CatalogOption("ott_netflix", "Netflix", "OTT Discovery", "series", AddonManager.CINEMETA_ID, "top", searchQuery = "Netflix"),
+        CatalogOption("ott_prime", "Prime Video", "OTT Discovery", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Prime"),
+        CatalogOption("ott_disney", "Disney+", "OTT Discovery", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Disney"),
+        CatalogOption("ott_hbomax", "HBO Max", "OTT Discovery", "series", AddonManager.CINEMETA_ID, "top", searchQuery = "HBO"),
+        CatalogOption("ott_appletv", "Apple TV+", "OTT Discovery", "series", AddonManager.CINEMETA_ID, "top", searchQuery = "Apple"),
+
+        // Regional & Bangla
+        CatalogOption("reg_bengali", "Bengali", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Bengali"),
+        CatalogOption("reg_janala_new", "জানালা · নতুন মুভি", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Bangla"),
+        CatalogOption("reg_janala_trend", "জানালা · ট্রেন্ডিং", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Kolkata"),
+        CatalogOption("reg_hindi", "Hindi", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Hindi"),
+        CatalogOption("reg_hindi_dubbed", "Hindi Dubbed", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Bollywood"),
+        CatalogOption("reg_tamil", "Tamil", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Tamil"),
+        CatalogOption("reg_telugu", "Telugu", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Telugu"),
+        CatalogOption("reg_malayalam", "Malayalam", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Malayalam"),
+        CatalogOption("reg_kannada", "Kannada", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Kannada"),
+        CatalogOption("reg_marathi", "Marathi", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Marathi"),
+        CatalogOption("reg_gujarati", "Gujarati", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Gujarati"),
+        CatalogOption("reg_punjabi", "Punjabi", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Punjabi"),
+        CatalogOption("reg_nollywood", "Nollywood", "Regional & Bangla", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Nollywood"),
+
+        // Genres & Seasonal
+        CatalogOption("genre_action", "Action Movies", "Genres & Seasonal", "movie", AddonManager.CINEMETA_ID, "top", genreFilter = "Action"),
+        CatalogOption("genre_horror", "Horror Movies", "Genres & Seasonal", "movie", AddonManager.CINEMETA_ID, "top", genreFilter = "Horror"),
+        CatalogOption("genre_romance", "Romance", "Genres & Seasonal", "movie", AddonManager.CINEMETA_ID, "top", genreFilter = "Romance"),
+        CatalogOption("season_halloween", "Halloween Movies", "Genres & Seasonal", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Halloween"),
+        CatalogOption("season_christmas", "Christmas Movies", "Genres & Seasonal", "movie", AddonManager.CINEMETA_ID, "top", searchQuery = "Christmas")
+    )
+}

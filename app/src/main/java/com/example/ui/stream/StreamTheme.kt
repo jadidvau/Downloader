@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 
 object StreamColors {
@@ -82,7 +83,9 @@ fun StreamPosterImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    fallbackTitle: String? = contentDescription
+    fallbackTitle: String? = contentDescription,
+    targetWidthPx: Int = 300,
+    targetHeightPx: Int = 450
 ) {
     val shimmer = rememberStreamShimmerBrush()
     if (url.isBlank()) {
@@ -95,7 +98,11 @@ fun StreamPosterImage(
     SubcomposeAsyncImage(
         model = ImageRequest.Builder(LocalContext.current)
             .data(url)
-            .crossfade(280)
+            .size(targetWidthPx, targetHeightPx)
+            .allowRgb565(true)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(220)
             .build(),
         contentDescription = contentDescription,
         contentScale = contentScale,

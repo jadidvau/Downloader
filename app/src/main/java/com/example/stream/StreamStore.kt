@@ -20,6 +20,17 @@ class StreamStore(private val context: Context) {
         val MY_LIST = stringPreferencesKey("stream_my_list_json")
         val CONTINUE_WATCHING = stringPreferencesKey("stream_continue_watching_json")
         val CUSTOM_SOURCES = stringPreferencesKey("stream_custom_sources_json")
+        val SELECTED_CATALOG_ID = stringPreferencesKey("stream_selected_catalog_id")
+    }
+
+    val selectedCatalogId: Flow<String> = context.streamDataStore.data.map { prefs ->
+        prefs[Keys.SELECTED_CATALOG_ID].orEmpty().ifBlank { BuiltInCatalogs.DEFAULT_ID }
+    }
+
+    suspend fun setSelectedCatalogId(catalogId: String) {
+        context.streamDataStore.edit { prefs ->
+            prefs[Keys.SELECTED_CATALOG_ID] = catalogId
+        }
     }
 
     val myList: Flow<List<StreamItem>> = context.streamDataStore.data.map { prefs ->

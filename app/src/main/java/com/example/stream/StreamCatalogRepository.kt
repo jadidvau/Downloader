@@ -30,6 +30,83 @@ class StreamCatalogRepository(
 ) {
     private val resolvedUrlCache = ConcurrentHashMap<String, Pair<String, StreamType>>()
 
+    suspend fun loadSelectedCatalogCached(option: CatalogOption): CachedCatalogResult? {
+        if (option.addonId == AddonManager.ARCHIVE_ADDON_ID) {
+            return null
+        }
+        val addon = addonManager.getCurrentAddons()
+            .firstOrNull { it.id == option.addonId && it.isEnabled }
+            ?: return null
+        return addonManager.readCachedCatalog(
+            addon = addon,
+            type = option.mediaType,
+            catalogId = option.catalogId,
+            searchQuery = option.searchQuery,
+            genreFilter = option.genreFilter,
+            skip = 0
+        )
+    }
+
+    suspend fun loadSelectedCatalogPage(
+        option: CatalogOption,
+        page: Int,
+        pageSize: Int = 24,
+        forceRefresh: Boolean = false
+    ): List<StreamItem> {
+        val skip = page * pageSize
+        if (option.addonId == AddonManager.ARCHIVE_ADDON_ID) {
+            return fetchArchiveQuery(
+                query = "mediatype:movies AND collection:(classic_movies OR feature_films)",
+                sort = "downloads desc",
+                rows = pageSize,
+                page = page + 1,
+                genreFallback = "Public Domain",
+                forceRefresh = forceRefresh
+            )
+        }
+        val addons = addonManager.getCurrentAddons()
+        val addon = addons.firstOrNull { it.id == option.addonId && it.isEnabled }
+            ?: addons.firstOrNull { it.id == AddonManager.CINEMETA_ID && it.isEnabled }
+            ?: return emptyList()
+
+        val fetched = addonManager.fetchCatalog(
+            addon = addon,
+            type = option.mediaType,
+            catalogId = option.catalogId,
+            searchQuery = option.searchQuery,
+            genreFilter = option.genreFilter,
+            skip = skip,
+            forceRefresh = forceRefresh
+        )
+        // Return compact first page slice for instant rendering while pagination loads more
+        return if (page == 0 && fetched.size > pageSize) fetched.take(pageSize) else fetched
+    }
+
+    suspend fun loadCachedSnapshot(): StreamCatalogSnapshot? = coroutineScope {
+        val addons = addonManager.getCurrentAddons().filter { it.isEnabled }
+        val cinemeta = addons.firstOrNull { it.id == AddonManager.CINEMETA_ID } ?: return@coroutineScope null
+        val popMov = async { addonManager.readCachedCatalog(cinemeta, "movie", "top")?.items.orEmpty() }
+        val popSer = async { addonManager.readCachedCatalog(cinemeta, "series", "top")?.items.orEmpty() }
+        val topRat = async { addonManager.readCachedCatalog(cinemeta, "movie", "imdbRating")?.items.orEmpty() }
+        val movies = popMov.await().take(24)
+        val series = popSer.await().take(24)
+        val rated = topRat.await().take(24)
+        if (movies.isEmpty() && series.isEmpty() && rated.isEmpty()) return@coroutineScope null
+        val top10 = movies.ifEmpty { series }.take(10)
+        val featured = top10.firstOrNull { it.backdropUrl.isNotBlank() && it.description.length > 30 }
+            ?: top10.firstOrNull()
+        StreamCatalogSnapshot(
+            featuredItem = featured,
+            top10 = top10,
+            popularMovies = movies,
+            popularSeries = series,
+            topRatedMovies = rated,
+            classicCinema = emptyList(),
+            sciFiMystery = emptyList(),
+            documentaries = emptyList()
+        )
+    }
+
     suspend fun loadCatalog(forceRefresh: Boolean = false): StreamCatalogSnapshot = coroutineScope {
         val addons = addonManager.getCurrentAddons().filter { it.isEnabled }
         val cinemeta = addons.firstOrNull { it.id == AddonManager.CINEMETA_ID }
@@ -37,27 +114,28 @@ class StreamCatalogRepository(
 
         val popularMoviesDef = async {
             if (cinemeta != null) {
-                addonManager.fetchCatalog(cinemeta, "movie", "top", forceRefresh = forceRefresh)
+                addonManager.fetchCatalog(cinemeta, "movie", "top", forceRefresh = forceRefresh).take(24)
             } else emptyList()
         }
         val popularSeriesDef = async {
             if (cinemeta != null) {
-                addonManager.fetchCatalog(cinemeta, "series", "top", forceRefresh = forceRefresh)
+                addonManager.fetchCatalog(cinemeta, "series", "top", forceRefresh = forceRefresh).take(24)
             } else emptyList()
         }
         val topRatedMoviesDef = async {
             if (cinemeta != null) {
-                addonManager.fetchCatalog(cinemeta, "movie", "imdbRating", forceRefresh = forceRefresh)
+                addonManager.fetchCatalog(cinemeta, "movie", "imdbRating", forceRefresh = forceRefresh).take(24)
             } else emptyList()
         }
 
-        // Expanded Internet Archive public-domain queries (rows=50)
+        // Fast first-page fetches (24 items each) for Public Domain Internet Archive rows
         val classicDef = async {
             if (archiveEnabled) {
                 fetchArchiveQuery(
                     query = "mediatype:movies AND collection:(classic_movies OR feature_films)",
                     sort = "downloads desc",
-                    rows = 50,
+                    rows = 24,
+                    page = 1,
                     genreFallback = "Classic Cinema",
                     forceRefresh = forceRefresh
                 )
@@ -68,7 +146,8 @@ class StreamCatalogRepository(
                 fetchArchiveQuery(
                     query = "mediatype:movies AND collection:feature_films AND (subject:sci-fi OR subject:\"science fiction\" OR subject:mystery OR subject:thriller OR subject:horror)",
                     sort = "downloads desc",
-                    rows = 40,
+                    rows = 24,
+                    page = 1,
                     genreFallback = "Sci-Fi & Mystery",
                     forceRefresh = forceRefresh
                 )
@@ -79,14 +158,14 @@ class StreamCatalogRepository(
                 fetchArchiveQuery(
                     query = "mediatype:movies AND (subject:documentary OR collection:prelinger)",
                     sort = "downloads desc",
-                    rows = 40,
+                    rows = 24,
+                    page = 1,
                     genreFallback = "Documentary",
                     forceRefresh = forceRefresh
                 )
             } else emptyList()
         }
 
-        // Fetch first catalog row from any user-installed third-party Stremio catalog addons in parallel
         val thirdPartyCatalogAddons = addons.filter {
             !it.isBuiltIn && it.providesCatalog && it.catalogs.isNotEmpty()
         }
@@ -98,7 +177,7 @@ class StreamCatalogRepository(
                     type = cat.type,
                     catalogId = cat.id,
                     forceRefresh = forceRefresh
-                )
+                ).take(24)
                 "${addon.name} • ${cat.name}" to items
             }
         }
@@ -212,7 +291,8 @@ class StreamCatalogRepository(
         return fetchArchiveQuery(
             query = parts.joinToString(" AND "),
             sort = "downloads desc",
-            rows = 30,
+            rows = 24,
+            page = 1,
             genreFallback = genreFilter ?: "Archive",
             forceRefresh = trimmed.isNotEmpty()
         )
@@ -318,6 +398,7 @@ class StreamCatalogRepository(
         query: String,
         sort: String,
         rows: Int,
+        page: Int = 1,
         genreFallback: String,
         forceRefresh: Boolean
     ): List<StreamItem> = withContext(Dispatchers.IO) {
@@ -328,7 +409,8 @@ class StreamCatalogRepository(
                 append("&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&fl[]=subject&fl[]=downloads")
                 append("&sort[]=").append(encode(sort))
                 append("&rows=").append(rows)
-                append("&page=1&output=json")
+                append("&page=").append(page)
+                append("&output=json")
             }
             val body = addonManager.executeGet(url, forceRefresh = forceRefresh)
             val docs = JSONObject(body)

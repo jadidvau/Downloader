@@ -8,7 +8,6 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.network.NetworkInterfaceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -17,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,9 +28,14 @@ private val Context.addonDataStore: DataStore<Preferences> by preferencesDataSto
     name = "quantum_addon_store"
 )
 
+data class CachedCatalogResult(
+    val items: List<StreamItem>,
+    val isStale: Boolean
+)
+
 class AddonManager(
     private val context: Context,
-    private val networkManager: NetworkInterfaceManager
+    private val httpClient: OkHttpClient
 ) {
     companion object {
         const val CINEMETA_ID = "com.linvo.cinemeta"
@@ -111,7 +116,7 @@ class AddonManager(
     }
 
     private val jsonCacheDir: File by lazy {
-        File(context.cacheDir, "stream_json_cache").apply { mkdirs() }
+        File(context.cacheDir, "catalog_cache").apply { mkdirs() }
     }
 
     val addons: Flow<List<InstalledAddon>> = context.addonDataStore.data.map { prefs ->
@@ -209,34 +214,110 @@ class AddonManager(
         }.getOrDefault(false)
     }
 
+    fun buildCatalogOptions(addons: List<InstalledAddon>): List<CatalogOption> {
+        val dynamicOptions = addons
+            .filter { it.isEnabled && !it.isBuiltIn && it.catalogs.isNotEmpty() }
+            .flatMap { addon ->
+                addon.catalogs.map { cat ->
+                    CatalogOption(
+                        id = "dyn_${addon.id}_${cat.type}_${cat.id}",
+                        label = "${cat.name} (${addon.name})",
+                        group = "Installed Addons",
+                        mediaType = cat.type,
+                        addonId = addon.id,
+                        catalogId = cat.id,
+                        isDynamicAddonCatalog = true
+                    )
+                }
+            }
+        return BuiltInCatalogs.all + dynamicOptions
+    }
+
+    fun buildCatalogUrl(
+        addon: InstalledAddon,
+        type: String,
+        catalogId: String,
+        searchQuery: String? = null,
+        genreFilter: String? = null,
+        skip: Int = 0
+    ): String {
+        val base = addon.transportBaseUrl.trimEnd('/')
+        val encodedType = encodePath(type)
+        val encodedId = encodePath(catalogId)
+        val extras = mutableListOf<String>()
+        if (!searchQuery.isNullOrBlank()) {
+            extras += "search=${encodePath(searchQuery.trim())}"
+        }
+        if (!genreFilter.isNullOrBlank() && genreFilter != "All") {
+            extras += "genre=${encodePath(genreFilter.trim())}"
+        }
+        if (skip > 0) {
+            extras += "skip=$skip"
+        }
+        return if (extras.isEmpty()) {
+            "$base/catalog/$encodedType/$encodedId.json"
+        } else {
+            "$base/catalog/$encodedType/$encodedId/${extras.joinToString("&")}.json"
+        }
+    }
+
+    suspend fun readCachedCatalog(
+        addon: InstalledAddon,
+        type: String,
+        catalogId: String,
+        searchQuery: String? = null,
+        genreFilter: String? = null,
+        skip: Int = 0
+    ): CachedCatalogResult? = withContext(Dispatchers.IO) {
+        if (!addon.transportBaseUrl.startsWith("http", ignoreCase = true)) return@withContext null
+        val url = buildCatalogUrl(addon, type, catalogId, searchQuery, genreFilter, skip)
+        val cacheKey = "${addon.id}_${type}_${catalogId}_${searchQuery.orEmpty()}_${genreFilter.orEmpty()}_$skip"
+        val cacheFile = File(jsonCacheDir, "${sha256(cacheKey)}.json")
+        val fallbackFile = File(jsonCacheDir, "${sha256(url)}.json")
+        val target = when {
+            cacheFile.exists() -> cacheFile
+            fallbackFile.exists() -> fallbackFile
+            else -> return@withContext null
+        }
+        val body = runCatching { target.readText() }.getOrNull().orEmpty()
+        if (body.isBlank()) return@withContext null
+        val isStale = (System.currentTimeMillis() - target.lastModified()) > CACHE_TTL_MS
+        val items = runCatching { parseCatalogBody(body, addon, type) }.getOrDefault(emptyList())
+        if (items.isEmpty()) null else CachedCatalogResult(items = items, isStale = isStale)
+    }
+
     suspend fun fetchCatalog(
         addon: InstalledAddon,
         type: String,
         catalogId: String,
         searchQuery: String? = null,
+        genreFilter: String? = null,
+        skip: Int = 0,
         forceRefresh: Boolean = false
     ): List<StreamItem> = withContext(Dispatchers.IO) {
         if (!addon.transportBaseUrl.startsWith("http", ignoreCase = true)) return@withContext emptyList()
-        val base = addon.transportBaseUrl.trimEnd('/')
-        val encodedType = encodePath(type)
-        val encodedId = encodePath(catalogId)
-        val url = if (!searchQuery.isNullOrBlank()) {
-            "$base/catalog/$encodedType/$encodedId/search=${encodePath(searchQuery.trim())}.json"
-        } else {
-            "$base/catalog/$encodedType/$encodedId.json"
-        }
-        val useCache = searchQuery.isNullOrBlank() && !forceRefresh
+        val url = buildCatalogUrl(addon, type, catalogId, searchQuery, genreFilter, skip)
+        val cacheKey = "${addon.id}_${type}_${catalogId}_${searchQuery.orEmpty()}_${genreFilter.orEmpty()}_$skip"
+        val useCache = !forceRefresh
         runCatching {
-            val body = executeGet(url, forceRefresh = !useCache)
-            val metas = JSONObject(body).optJSONArray("metas") ?: return@runCatching emptyList()
-            buildList(metas.length()) {
-                for (i in 0 until metas.length()) {
-                    val obj = metas.optJSONObject(i) ?: continue
-                    val item = parseMetaObject(obj, addon, fallbackType = type) ?: continue
-                    add(item)
-                }
-            }
+            val body = executeGet(url, forceRefresh = !useCache, customCacheKey = cacheKey)
+            parseCatalogBody(body, addon, type)
         }.getOrDefault(emptyList())
+    }
+
+    private fun parseCatalogBody(
+        body: String,
+        addon: InstalledAddon,
+        fallbackType: String
+    ): List<StreamItem> {
+        val metas = JSONObject(body).optJSONArray("metas") ?: return emptyList()
+        return buildList(metas.length()) {
+            for (i in 0 until metas.length()) {
+                val obj = metas.optJSONObject(i) ?: continue
+                val item = parseMetaObject(obj, addon, fallbackType = fallbackType) ?: continue
+                add(item)
+            }
+        }
     }
 
     suspend fun fetchMeta(
@@ -327,8 +408,13 @@ class AddonManager(
         jsonCacheDir.listFiles()?.forEach { it.delete() }
     }
 
-    fun executeGet(url: String, forceRefresh: Boolean = false): String {
-        val cacheFile = File(jsonCacheDir, "${sha256(url)}.json")
+    fun executeGet(
+        url: String,
+        forceRefresh: Boolean = false,
+        customCacheKey: String? = null
+    ): String {
+        val keySource = customCacheKey ?: url
+        val cacheFile = File(jsonCacheDir, "${sha256(keySource)}.json")
         if (!forceRefresh && cacheFile.exists()) {
             val age = System.currentTimeMillis() - cacheFile.lastModified()
             if (age in 0L..CACHE_TTL_MS) {
@@ -337,16 +423,14 @@ class AddonManager(
             }
         }
 
-        val client = networkManager.getProbeClient().client
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
             .header("Accept", "application/json, text/plain, */*")
             .build()
 
-        client.newCall(request).execute().use { response ->
+        httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                // Serve stale cache if network briefly returns error
                 if (cacheFile.exists()) {
                     val stale = runCatching { cacheFile.readText() }.getOrNull()
                     if (!stale.isNullOrBlank()) return stale

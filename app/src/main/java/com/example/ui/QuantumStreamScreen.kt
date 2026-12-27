@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -44,6 +46,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,10 +69,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.stream.BuiltInCatalogs
 import com.example.stream.StreamItem
 import com.example.stream.StreamType
 import com.example.stream.WatchProgress
 import com.example.ui.stream.AddonsScreen
+import com.example.ui.stream.CatalogPickerSheet
 import com.example.ui.stream.ManageSourcesSheet
 import com.example.ui.stream.StreamColors
 import com.example.ui.stream.StreamDetailSheet
@@ -91,6 +97,7 @@ fun QuantumStreamScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showAddons by remember { mutableStateOf(false) }
     var showSourcesSheet by remember { mutableStateOf(false) }
+    var showCatalogPicker by remember { mutableStateOf(false) }
     var selectedDetailItem by remember { mutableStateOf<StreamItem?>(null) }
 
     val openDetail: (StreamItem) -> Unit = { item ->
@@ -125,13 +132,15 @@ fun QuantumStreamScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
-            // Full-bleed Featured Hero Banner
+            // Full-bleed Featured Hero Banner with Stremio-style Catalog Picker Dropdown
             item(key = "hero_banner") {
                 FeaturedHeroBanner(
                     featured = uiState.featuredItem,
                     isLoading = uiState.isLoading,
                     isInMyList = uiState.featuredItem?.id in uiState.myListIds,
                     activeAddonCount = uiState.enabledAddonCount,
+                    selectedCatalogLabel = uiState.selectedCatalog.label,
+                    onOpenCatalogPicker = { showCatalogPicker = true },
                     onPlay = { uiState.featuredItem?.let { playItem(it, 0L) } },
                     onToggleMyList = { uiState.featuredItem?.let(streamViewModel::toggleMyList) },
                     onInfo = { uiState.featuredItem?.let(openDetail) },
@@ -139,6 +148,39 @@ fun QuantumStreamScreen(
                     onAddonsClick = { showAddons = true },
                     onSettingsClick = onOpenSettings
                 )
+            }
+
+            // Dynamic Selected Catalog Carousel (shown when user picks any non-default catalog)
+            if (uiState.selectedCatalog.id != BuiltInCatalogs.DEFAULT_ID) {
+                item(key = "selected_catalog_section") {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    SectionHeader(
+                        title = uiState.selectedCatalog.label,
+                        badge = uiState.selectedCatalog.group
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    when {
+                        uiState.isLoadingSelectedCatalog && uiState.selectedCatalogItems.isEmpty() -> {
+                            ShimmerPosterRow()
+                        }
+                        uiState.selectedCatalogItems.isEmpty() -> {
+                            Text(
+                                text = "No matching entries returned for ${uiState.selectedCatalog.label}. Try another category or refresh.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StreamColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                        else -> {
+                            PaginatedPosterCarouselRow(
+                                items = uiState.selectedCatalogItems,
+                                isLoadingMore = uiState.isLoadingNextPage,
+                                onLoadMore = streamViewModel::loadNextPageForSelectedCatalog,
+                                onClickItem = openDetail
+                            )
+                        }
+                    }
+                }
             }
 
             // Error banner if offline / catalogs unreachable
@@ -525,6 +567,16 @@ fun QuantumStreamScreen(
         )
     }
 
+    // Stremio-Style Catalog Picker Bottom Sheet
+    if (showCatalogPicker) {
+        CatalogPickerSheet(
+            options = uiState.catalogOptions,
+            selectedOption = uiState.selectedCatalog,
+            onSelect = streamViewModel::selectCatalog,
+            onDismiss = { showCatalogPicker = false }
+        )
+    }
+
     // Manage Custom Sources Bottom Sheet
     if (showSourcesSheet) {
         ManageSourcesSheet(
@@ -544,6 +596,8 @@ private fun FeaturedHeroBanner(
     isLoading: Boolean,
     isInMyList: Boolean,
     activeAddonCount: Int,
+    selectedCatalogLabel: String,
+    onOpenCatalogPicker: () -> Unit,
     onPlay: () -> Unit,
     onToggleMyList: () -> Unit,
     onInfo: () -> Unit,
@@ -555,7 +609,7 @@ private fun FeaturedHeroBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(430.dp)
+            .height(450.dp)
             .background(StreamColors.Canvas)
     ) {
         if (featured != null) {
@@ -563,6 +617,8 @@ private fun FeaturedHeroBanner(
                 url = featured.backdropUrl.ifBlank { featured.posterUrl },
                 contentDescription = featured.title,
                 fallbackTitle = featured.title,
+                targetWidthPx = 720,
+                targetHeightPx = 450,
                 modifier = Modifier.fillMaxSize()
             )
         } else if (isLoading) {
@@ -605,92 +661,129 @@ private fun FeaturedHeroBanner(
                 )
         )
 
-        // Floating translucent top bar
-        Row(
+        // Floating translucent top bar + Catalog Picker Chip
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(StreamColors.Crimson),
-                    contentAlignment = Alignment.Center
-                ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(StreamColors.Crimson),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Q",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Black,
+                                fontSize = 15.sp
+                            ),
+                            color = StreamColors.TextPrimary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Q",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.Black,
-                            fontSize = 15.sp
+                        text = "Quantum Stream",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.3).sp
                         ),
                         color = StreamColors.TextPrimary
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Quantum Stream",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.3).sp
-                    ),
-                    color = StreamColors.TextPrimary
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onSearchClick,
-                    modifier = Modifier.testTag("stream_search_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = stringResource(R.string.cd_stream_search),
-                        tint = StreamColors.TextPrimary
-                    )
-                }
-                IconButton(
-                    onClick = onAddonsClick,
-                    modifier = Modifier.testTag("stream_addons_button")
-                ) {
-                    BadgedBox(
-                        badge = {
-                            if (activeAddonCount > 0) {
-                                Badge(
-                                    containerColor = StreamColors.Crimson,
-                                    contentColor = StreamColors.TextPrimary
-                                ) {
-                                    Text(
-                                        text = activeAddonCount.toString(),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFeatureSettings = "tnum"
-                                        )
-                                    )
-                                }
-                            }
-                        }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onSearchClick,
+                        modifier = Modifier.testTag("stream_search_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Extension,
-                            contentDescription = stringResource(R.string.cd_stream_addons),
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = stringResource(R.string.cd_stream_search),
+                            tint = StreamColors.TextPrimary
+                        )
+                    }
+                    IconButton(
+                        onClick = onAddonsClick,
+                        modifier = Modifier.testTag("stream_addons_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (activeAddonCount > 0) {
+                                    Badge(
+                                        containerColor = StreamColors.Crimson,
+                                        contentColor = StreamColors.TextPrimary
+                                    ) {
+                                        Text(
+                                            text = activeAddonCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFeatureSettings = "tnum"
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = stringResource(R.string.cd_stream_addons),
+                                tint = StreamColors.TextPrimary
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onSettingsClick,
+                        modifier = Modifier.testTag("stream_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.cd_stream_profile),
                             tint = StreamColors.TextPrimary
                         )
                     }
                 }
-                IconButton(
-                    onClick = onSettingsClick,
-                    modifier = Modifier.testTag("stream_settings_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = stringResource(R.string.cd_stream_profile),
-                        tint = StreamColors.TextPrimary
-                    )
-                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Stremio-style Catalog Picker Dropdown Button ("Popular ▾")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .border(1.dp, StreamColors.HairlineBorder, RoundedCornerShape(999.dp))
+                    .clickable(onClick = onOpenCatalogPicker)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .testTag("stream_catalog_picker_button")
+            ) {
+                Text(
+                    text = selectedCatalogLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp
+                    ),
+                    color = StreamColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = StreamColors.TextPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
 
@@ -995,6 +1088,54 @@ private fun Top10PosterCard(
 }
 
 @Composable
+private fun PaginatedPosterCarouselRow(
+    items: List<StreamItem>,
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit,
+    onClickItem: (StreamItem) -> Unit
+) {
+    val listState = rememberLazyListState()
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= total - 4
+        }
+    }
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) {
+            onLoadMore()
+        }
+    }
+
+    LazyRow(
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(items, key = { it.id }) { item ->
+            PosterCardTile(item = item, onClick = { onClickItem(item) })
+        }
+        if (isLoadingMore) {
+            item(key = "loading_more_spinner") {
+                Box(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(177.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = StreamColors.Crimson,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PosterCarouselRow(
     items: List<StreamItem>,
     onClickItem: (StreamItem) -> Unit
@@ -1004,73 +1145,83 @@ private fun PosterCarouselRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         items(items, key = { it.id }) { item ->
-            Column(
-                modifier = Modifier
-                    .width(118.dp)
-                    .clickable { onClickItem(item) }
-            ) {
+            PosterCardTile(item = item, onClick = { onClickItem(item) })
+        }
+    }
+}
+
+@Composable
+private fun PosterCardTile(
+    item: StreamItem,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(118.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, StreamColors.HairlineBorder, RoundedCornerShape(8.dp))
+        ) {
+            StreamPosterImage(
+                url = item.posterUrl,
+                contentDescription = item.title,
+                fallbackTitle = item.title,
+                targetWidthPx = 300,
+                targetHeightPx = 450,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (item.rating.isNotBlank()) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, StreamColors.HairlineBorder, RoundedCornerShape(8.dp))
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
-                    StreamPosterImage(
-                        url = item.posterUrl,
-                        contentDescription = item.title,
-                        fallbackTitle = item.title,
-                        modifier = Modifier.fillMaxSize()
+                    Text(
+                        text = "★ ${item.rating}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = StreamColors.SpeedMedium
                     )
-                    if (item.rating.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(5.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.Black.copy(alpha = 0.72f))
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "★ ${item.rating}",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = StreamColors.SpeedMedium
-                            )
-                        }
-                    } else if (item.isCustomSource) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(StreamColors.Crimson)
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = item.streamType.badge,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = StreamColors.TextPrimary
-                            )
-                        }
-                    }
                 }
-                Spacer(modifier = Modifier.height(5.dp))
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StreamColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            } else if (item.isCustomSource) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(StreamColors.Crimson)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = item.streamType.badge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = StreamColors.TextPrimary
+                    )
+                }
             }
         }
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.labelSmall,
+            color = StreamColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
