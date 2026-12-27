@@ -58,7 +58,8 @@ data class VideoQualityOption(
     val directUrl: String? = null,
     val referer: String? = null,
     val origin: String? = null,
-    val userAgent: String? = null
+    val userAgent: String? = null,
+    val cookie: String? = null
 )
 
 data class PlaylistEntryItem(
@@ -371,6 +372,7 @@ class VideoResolver(
         sourceUrl: String,
         result: InstagramDirectResult
     ): ResolvedVideoInfo {
+        val cleanDirectUrl = unescapeExtractedUrl(result.mp4Url)
         val option = VideoQualityOption(
             id = "ig_original_hd",
             label = "Original HD (MP4)",
@@ -386,10 +388,11 @@ class VideoResolver(
             height = 1080,
             fps = 0,
             isAudioOnly = false,
-            directUrl = result.mp4Url,
+            directUrl = cleanDirectUrl,
             referer = result.referer,
             origin = result.origin,
-            userAgent = result.userAgent
+            userAgent = result.userAgent,
+            cookie = result.cookie?.takeIf { it.isNotBlank() }
         )
         return ResolvedVideoInfo(
             sourceUrl = sourceUrl,
@@ -1067,6 +1070,22 @@ class VideoResolver(
         private const val PROGRESS_FLUSH_MS = 350L
         private const val YT_DLP_NIGHTLY_DIRECT_URL =
             "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp"
+
+        /**
+         * Completely unescapes CDN URLs extracted from embed HTML/JSON before handing them to OkHttp / HttpURLConnection.
+         * Applies replacements in the exact required order without breaking percent-encoded signatures.
+         */
+        fun unescapeExtractedUrl(raw: String): String {
+            return raw
+                .replace("\\\\/", "/")
+                .replace("\\/", "/")
+                .replace("\\u0026", "&", ignoreCase = true)
+                .replace("\\u0025", "%", ignoreCase = true)
+                .replace("\\u003d", "=", ignoreCase = true)
+                .replace("&amp;", "&", ignoreCase = true)
+                .trim()
+                .trimEnd('"', '\'', '\\', ')', ';', ',')
+        }
 
         private val TOTAL_SIZE_REGEX = Regex(
             "of\\s+~?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(B|KiB|MiB|GiB|KB|MB|GB)",

@@ -43,6 +43,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -63,6 +65,13 @@ data class BrowserRedirectEvent(
     val reason: String
 )
 
+enum class DownloadFetchStrategy {
+    FULL_RANGE,
+    SINGLE_GET_REFERER,
+    SINGLE_GET_BARE,
+    HTTP_URL_CONNECTION
+}
+
 data class ProbeResult(
     val finalUrl: String,
     val fileName: String,
@@ -72,7 +81,10 @@ data class ProbeResult(
     val etag: String?,
     val lastModified: String?,
     val contentDisposition: String?,
-    val isHtmlPage: Boolean
+    val isHtmlPage: Boolean,
+    val preferredStrategy: DownloadFetchStrategy = DownloadFetchStrategy.FULL_RANGE,
+    val headRejectedCode: Int? = null,
+    val initialRejectionCode: Int? = null
 )
 
 private data class SegmentProgressSnapshot(
@@ -127,7 +139,7 @@ class SegmentedDownloadEngine(
         customFileName: String? = null,
         headers: DownloadRequestHeaders = DownloadRequestHeaders()
     ): Long {
-        val trimmedUrl = url.trim()
+        val trimmedUrl = VideoResolver.unescapeExtractedUrl(url.trim())
         val initialName = customFileName?.takeIf { it.isNotBlank() }
             ?: FormatUtils.extractSmartFileName(
                 url = trimmedUrl,
@@ -445,20 +457,37 @@ class SegmentedDownloadEngine(
             contentLength = entity.totalBytes
         )
 
+        val cleanSourceUrl = VideoResolver.unescapeExtractedUrl(entity.url)
+        if (cleanSourceUrl != entity.url) {
+            entity = entity.copy(
+                url = cleanSourceUrl,
+                finalUrl = VideoResolver.unescapeExtractedUrl(entity.finalUrl)
+            )
+            repository.updateDownload(entity)
+        }
+
         val existingSegments = repository.getSegments(downloadId)
         val hasResumableState = existingSegments.isNotEmpty() && entity.totalBytes > 0L
 
+        var initialStrategy = DownloadFetchStrategy.FULL_RANGE
+        var headRejectedCode: Int? = null
+        var probeRejectionCode: Int? = null
+
         val targetEntity = if (!hasResumableState) {
             repository.updateStatus(downloadId, DownloadStatus.PROBING)
-            val probe = probeUrl(entity.url, headers)
+            val probe = probeUrl(cleanSourceUrl, headers)
 
             // Guard against HTML landing pages (e.g., 17.5 KB webpage instead of the real file)
             if (probe.isHtmlPage) {
                 throw HtmlLandingPageException(probe.finalUrl)
             }
 
+            initialStrategy = probe.preferredStrategy
+            headRejectedCode = probe.headRejectedCode
+            probeRejectionCode = probe.initialRejectionCode
+
             val updated = entity.copy(
-                finalUrl = probe.finalUrl,
+                finalUrl = VideoResolver.unescapeExtractedUrl(probe.finalUrl),
                 fileName = FormatUtils.sanitizeFileName(probe.fileName),
                 mimeType = probe.mimeType,
                 totalBytes = probe.contentLength,
@@ -474,6 +503,7 @@ class SegmentedDownloadEngine(
             updated
         } else {
             val updated = entity.copy(
+                finalUrl = VideoResolver.unescapeExtractedUrl(entity.finalUrl),
                 status = DownloadStatus.DOWNLOADING.name,
                 errorMessage = null,
                 updatedAt = System.currentTimeMillis()
@@ -557,76 +587,199 @@ class SegmentedDownloadEngine(
         }
 
         var activeSegments = segments
-        var useSingleStreamFallback = false
+        var useSingleStreamFallback = initialStrategy != DownloadFetchStrategy.FULL_RANGE
+        var lastRejectionCode: Int? = probeRejectionCode
+        val headTag = if (headRejectedCode != null) "HEAD+" else ""
 
-        try {
-            try {
-                runSegments(
-                    url = entity.finalUrl,
-                    headers = headers,
-                    segments = activeSegments,
-                    supportsRanges = entity.supportsRanges && entity.totalBytes > 0L,
-                    threadCounter = threadCounter,
-                    totalDownloaded = totalDownloaded,
-                    wifiDownloaded = wifiDownloaded,
-                    mobileDownloaded = mobileDownloaded,
-                    totalWindow = totalWindow,
-                    wifiWindow = wifiWindow,
-                    mobileWindow = mobileWindow,
-                    dirtySegmentSnapshots = dirtySegmentSnapshots
-                )
-            } catch (rejected: RangeRejectedException) {
-                if (!entity.supportsRanges) throw rejected
-                // Signed CDN URL rejected Range (403/416/401) -> automatically retry as a single clean GET stream
-                useSingleStreamFallback = true
-                cleanupParts(downloadId)
-                dlDir.mkdirs()
-                totalDownloaded.set(0L)
-                wifiDownloaded.set(0L)
-                mobileDownloaded.set(0L)
-                totalWindow.set(0L)
-                wifiWindow.set(0L)
-                mobileWindow.set(0L)
-                dirtySegmentSnapshots.clear()
+        // Build ordered fallback cascade starting from probe result
+        val fallbackStrategies = when (initialStrategy) {
+            DownloadFetchStrategy.FULL_RANGE -> listOf(
+                DownloadFetchStrategy.FULL_RANGE,
+                DownloadFetchStrategy.SINGLE_GET_REFERER,
+                DownloadFetchStrategy.SINGLE_GET_BARE,
+                DownloadFetchStrategy.HTTP_URL_CONNECTION
+            )
+            DownloadFetchStrategy.SINGLE_GET_REFERER -> listOf(
+                DownloadFetchStrategy.SINGLE_GET_REFERER,
+                DownloadFetchStrategy.SINGLE_GET_BARE,
+                DownloadFetchStrategy.HTTP_URL_CONNECTION
+            )
+            DownloadFetchStrategy.SINGLE_GET_BARE -> listOf(
+                DownloadFetchStrategy.SINGLE_GET_BARE,
+                DownloadFetchStrategy.HTTP_URL_CONNECTION
+            )
+            DownloadFetchStrategy.HTTP_URL_CONNECTION -> listOf(
+                DownloadFetchStrategy.HTTP_URL_CONNECTION
+            )
+        }
 
-                val singleEntity = entity.copy(
-                    supportsRanges = false,
-                    threadCount = 1,
-                    status = DownloadStatus.DOWNLOADING.name,
-                    errorMessage = null,
+        val onResolvedStreamMeta: (Long, String?) -> Unit = { contentLength, contentType ->
+            if (contentLength > 0L && entity.totalBytes <= 0L) {
+                val safeMime = contentType?.substringBefore(';')?.trim()?.lowercase()
+                    ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                    ?: entity.mimeType
+                val updated = entity.copy(
+                    totalBytes = contentLength,
+                    mimeType = safeMime,
                     updatedAt = System.currentTimeMillis()
                 )
-                entity = singleEntity
-                val singleSegment = listOf(
-                    SegmentEntity(
-                        downloadId = entity.id,
-                        segmentIndex = 0,
-                        startByte = 0L,
-                        endByte = -1L,
-                        downloadedBytes = 0L,
-                        assignedNetwork = NetworkSource.DEFAULT.name,
-                        isComplete = false,
-                        tempFilePath = File(dlDir, "part_0.bin").absolutePath
-                    )
-                )
-                activeSegments = singleSegment
-                repository.saveSegments(downloadId, singleSegment)
-                repository.updateDownload(singleEntity)
+                entity = updated
+                scope.launch {
+                    repository.updateDownload(updated)
+                }
+            }
+        }
 
-                runSegments(
-                    url = entity.finalUrl,
-                    headers = headers,
-                    segments = activeSegments,
-                    supportsRanges = false,
-                    threadCounter = threadCounter,
-                    totalDownloaded = totalDownloaded,
-                    wifiDownloaded = wifiDownloaded,
-                    mobileDownloaded = mobileDownloaded,
-                    totalWindow = totalWindow,
-                    wifiWindow = wifiWindow,
-                    mobileWindow = mobileWindow,
-                    dirtySegmentSnapshots = dirtySegmentSnapshots
-                )
+        try {
+            var completedDownload = false
+            var lastFailure: Exception? = null
+
+            for ((attemptIdx, strategy) in fallbackStrategies.withIndex()) {
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    throw CancellationException("Download cancelled")
+                }
+
+                // Reset part files & counters cleanly when switching to a fallback strategy at 0 B
+                if (attemptIdx > 0 || strategy != DownloadFetchStrategy.FULL_RANGE) {
+                    useSingleStreamFallback = true
+                    if (attemptIdx > 0) {
+                        cleanupParts(downloadId)
+                        dlDir.mkdirs()
+                        totalDownloaded.set(0L)
+                        wifiDownloaded.set(0L)
+                        mobileDownloaded.set(0L)
+                        totalWindow.set(0L)
+                        wifiWindow.set(0L)
+                        mobileWindow.set(0L)
+                        dirtySegmentSnapshots.clear()
+
+                        val singleSegment = listOf(
+                            SegmentEntity(
+                                downloadId = entity.id,
+                                segmentIndex = 0,
+                                startByte = 0L,
+                                endByte = -1L,
+                                downloadedBytes = 0L,
+                                assignedNetwork = NetworkSource.DEFAULT.name,
+                                isComplete = false,
+                                tempFilePath = File(dlDir, "part_0.bin").absolutePath
+                            )
+                        )
+                        activeSegments = singleSegment
+                        entity = entity.copy(
+                            supportsRanges = false,
+                            threadCount = 1,
+                            status = DownloadStatus.DOWNLOADING.name,
+                            errorMessage = null,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        repository.saveSegments(downloadId, singleSegment)
+                        repository.updateDownload(entity)
+                    }
+                }
+
+                try {
+                    if (strategy == DownloadFetchStrategy.HTTP_URL_CONNECTION) {
+                        val singleSeg = activeSegments.firstOrNull() ?: SegmentEntity(
+                            downloadId = entity.id,
+                            segmentIndex = 0,
+                            startByte = 0L,
+                            endByte = -1L,
+                            downloadedBytes = 0L,
+                            assignedNetwork = NetworkSource.DEFAULT.name,
+                            isComplete = false,
+                            tempFilePath = File(dlDir, "part_0.bin").absolutePath
+                        )
+                        activeSegments = listOf(singleSeg)
+                        downloadViaHttpUrlConnection(
+                            rawUrl = entity.finalUrl,
+                            headers = headers,
+                            segment = singleSeg,
+                            threadCounter = threadCounter,
+                            onResolvedMeta = onResolvedStreamMeta,
+                            onSegmentStateUpdated = { snapshot ->
+                                dirtySegmentSnapshots[snapshot.segmentIndex] = snapshot
+                            },
+                            onBytesRead = { source, bytes ->
+                                totalDownloaded.addAndGet(bytes)
+                                totalWindow.addAndGet(bytes)
+                                networkManager.recordBytes(source, bytes)
+                                when (source) {
+                                    NetworkSource.WIFI -> {
+                                        wifiDownloaded.addAndGet(bytes)
+                                        wifiWindow.addAndGet(bytes)
+                                    }
+                                    NetworkSource.MOBILE -> {
+                                        mobileDownloaded.addAndGet(bytes)
+                                        mobileWindow.addAndGet(bytes)
+                                    }
+                                    NetworkSource.DEFAULT -> {
+                                        if (networkManager.telemetry.value.wifiAvailable) {
+                                            wifiDownloaded.addAndGet(bytes)
+                                            wifiWindow.addAndGet(bytes)
+                                        } else {
+                                            mobileDownloaded.addAndGet(bytes)
+                                            mobileWindow.addAndGet(bytes)
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        val allowRanges = strategy == DownloadFetchStrategy.FULL_RANGE &&
+                            entity.supportsRanges && entity.totalBytes > 0L
+                        runSegments(
+                            url = entity.finalUrl,
+                            headers = headers,
+                            strategy = strategy,
+                            segments = activeSegments,
+                            supportsRanges = allowRanges,
+                            threadCounter = threadCounter,
+                            totalDownloaded = totalDownloaded,
+                            wifiDownloaded = wifiDownloaded,
+                            mobileDownloaded = mobileDownloaded,
+                            totalWindow = totalWindow,
+                            wifiWindow = wifiWindow,
+                            mobileWindow = mobileWindow,
+                            dirtySegmentSnapshots = dirtySegmentSnapshots,
+                            onResolvedMeta = onResolvedStreamMeta
+                        )
+                    }
+                    completedDownload = true
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (html: HtmlLandingPageException) {
+                    throw html
+                } catch (rejected: RangeRejectedException) {
+                    lastRejectionCode = rejected.httpCode
+                    lastFailure = rejected
+                    // Only continue fallback ladder if zero bytes were successfully saved
+                    val savedBytes = totalDownloaded.get()
+                    if (savedBytes > 0L && strategy != DownloadFetchStrategy.FULL_RANGE) {
+                        throw IOException("HTTP ${rejected.httpCode} (${headTag}GET+fallback)")
+                    }
+                } catch (e: Exception) {
+                    lastFailure = e
+                    val isHttpRejected = e.message?.contains("HTTP 403") == true ||
+                        e.message?.contains("HTTP 416") == true ||
+                        e.message?.contains("HTTP 401") == true
+                    if (!isHttpRejected || strategy == DownloadFetchStrategy.HTTP_URL_CONNECTION) {
+                        throw if (lastRejectionCode != null) {
+                            IOException("HTTP $lastRejectionCode (${headTag}GET+fallback)")
+                        } else {
+                            e
+                        }
+                    }
+                }
+            }
+
+            if (!completedDownload) {
+                val code = lastRejectionCode
+                if (code != null) {
+                    throw IOException("HTTP $code (${headTag}GET+fallback)")
+                }
+                throw lastFailure ?: IOException("Download failed (${headTag}GET+fallback)")
             }
         } finally {
             reporterJob.cancel()
@@ -686,6 +839,7 @@ class SegmentedDownloadEngine(
     private suspend fun runSegments(
         url: String,
         headers: DownloadRequestHeaders,
+        strategy: DownloadFetchStrategy,
         segments: List<SegmentEntity>,
         supportsRanges: Boolean,
         threadCounter: AtomicInteger,
@@ -695,7 +849,8 @@ class SegmentedDownloadEngine(
         totalWindow: AtomicLong,
         wifiWindow: AtomicLong,
         mobileWindow: AtomicLong,
-        dirtySegmentSnapshots: ConcurrentHashMap<Int, SegmentProgressSnapshot>
+        dirtySegmentSnapshots: ConcurrentHashMap<Int, SegmentProgressSnapshot>,
+        onResolvedMeta: (contentLength: Long, contentType: String?) -> Unit
     ) {
         coroutineScope {
             val tasks = segments.filterNot { it.isComplete }.map { segment ->
@@ -703,9 +858,11 @@ class SegmentedDownloadEngine(
                     downloadSegment(
                         url = url,
                         headers = headers,
+                        strategy = strategy,
                         segment = segment,
                         supportsRanges = supportsRanges,
                         threadCounter = threadCounter,
+                        onResolvedMeta = onResolvedMeta,
                         onSegmentStateUpdated = { snapshot ->
                             dirtySegmentSnapshots[snapshot.segmentIndex] = snapshot
                         },
@@ -743,9 +900,11 @@ class SegmentedDownloadEngine(
     private suspend fun downloadSegment(
         url: String,
         headers: DownloadRequestHeaders,
+        strategy: DownloadFetchStrategy,
         segment: SegmentEntity,
         supportsRanges: Boolean,
         threadCounter: AtomicInteger,
+        onResolvedMeta: (contentLength: Long, contentType: String?) -> Unit,
         onSegmentStateUpdated: (SegmentProgressSnapshot) -> Unit,
         onBytesRead: (NetworkSource, Long) -> Unit
     ) {
@@ -768,7 +927,7 @@ class SegmentedDownloadEngine(
         }
 
         var attempt = 0
-        val maxAttempts = 6
+        val maxAttempts = if (strategy == DownloadFetchStrategy.FULL_RANGE) 6 else 2
         var lastFailedSource: NetworkSource? = null
         var lastError: Exception? = null
 
@@ -783,16 +942,22 @@ class SegmentedDownloadEngine(
                 try {
                     val reqBuilder = Request.Builder()
                         .url(url)
-                        .applyCapturedHeaders(url, headers)
+                        .get()
+                        .applyStrategyHeaders(url, headers, strategy)
 
-                    if (supportsRanges && segment.endByte >= segment.startByte) {
+                    if (supportsRanges && strategy == DownloadFetchStrategy.FULL_RANGE &&
+                        segment.endByte >= segment.startByte
+                    ) {
                         val rangeStart = segment.startByte + downloaded
                         reqBuilder.header("Accept-Encoding", "identity")
                         reqBuilder.header("Range", "bytes=$rangeStart-${segment.endByte}")
                     }
 
                     bound.client.newCall(reqBuilder.build()).execute().use { response ->
-                        if (supportsRanges && (response.code == 403 || response.code == 416 || response.code == 401)) {
+                        // Escalate immediately on 403/416/401 at 0 B (or any Range rejection) to next fallback strategy
+                        if ((response.code == 403 || response.code == 416 || response.code == 401) &&
+                            (supportsRanges || downloaded == 0L)
+                        ) {
                             throw RangeRejectedException(response.code)
                         }
                         if (!response.isSuccessful && response.code != 206) {
@@ -804,6 +969,10 @@ class SegmentedDownloadEngine(
                         val isPartial = response.code == 206
                         if (supportsRanges && downloaded > 0L && !isPartial) {
                             downloaded = 0L
+                        }
+                        if (!supportsRanges && downloaded == 0L) {
+                            val totalLen = response.header("Content-Length")?.toLongOrNull() ?: -1L
+                            onResolvedMeta(totalLen, response.header("Content-Type"))
                         }
 
                         val body = response.body ?: throw IOException("Empty response body")
@@ -958,61 +1127,265 @@ class SegmentedDownloadEngine(
         }
     }
 
-    private fun probeUrl(rawUrl: String, headers: DownloadRequestHeaders): ProbeResult {
-        val client = networkManager.getProbeClient().client
+    /**
+     * Attempt 4 (Final fallback): Direct Android HttpURLConnection stream so subtle OkHttp HTTP/2
+     * TLS/ALPN fingerprinting never blocks signed Instagram/Facebook/TikTok CDN URLs.
+     * Tries bare Chrome UA first, then retries once with Referer if 403 is returned.
+     */
+    private suspend fun downloadViaHttpUrlConnection(
+        rawUrl: String,
+        headers: DownloadRequestHeaders,
+        segment: SegmentEntity,
+        threadCounter: AtomicInteger,
+        onResolvedMeta: (contentLength: Long, contentType: String?) -> Unit,
+        onSegmentStateUpdated: (SegmentProgressSnapshot) -> Unit,
+        onBytesRead: (NetworkSource, Long) -> Unit
+    ) {
+        val partFile = File(segment.tempFilePath)
+        partFile.parentFile?.mkdirs()
+        if (partFile.exists()) partFile.delete()
 
+        val cleanUa = cleanMobileChromeUa(headers.userAgent)
+        val fallbackReferer = resolveDefaultReferer(rawUrl, headers)
+        val headerModes: List<String?> = if (fallbackReferer.isNullOrBlank()) {
+            listOf(null)
+        } else {
+            listOf(null, fallbackReferer) // Bare UA + Accept: */* first, then Referer fallback
+        }
+        var lastError: Exception? = null
+        var lastHttpCode: Int? = null
+
+        threadCounter.incrementAndGet()
+        updateCounters()
+        try {
+            val activeSource = if (networkManager.telemetry.value.wifiAvailable) {
+                NetworkSource.WIFI
+            } else {
+                NetworkSource.MOBILE
+            }
+
+            for (refererValue in headerModes) {
+                var currentUrl = VideoResolver.unescapeExtractedUrl(rawUrl)
+                var redirects = 0
+                var conn: HttpURLConnection? = null
+                try {
+                    while (redirects <= 6) {
+                        val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            instanceFollowRedirects = false
+                            useCaches = false
+                            setRequestProperty("User-Agent", cleanUa)
+                            setRequestProperty("Accept", "*/*")
+                            setRequestProperty("Connection", "close")
+                            if (!refererValue.isNullOrBlank()) {
+                                setRequestProperty("Referer", refererValue)
+                            }
+                        }
+                        conn = connection
+                        connection.connect()
+                        val code = connection.responseCode
+
+                        if (code in listOf(301, 302, 303, 307, 308)) {
+                            val loc = connection.getHeaderField("Location")
+                            connection.disconnect()
+                            conn = null
+                            if (loc.isNullOrBlank()) {
+                                throw IOException("Redirect without Location header")
+                            }
+                            currentUrl = URL(URL(currentUrl), loc).toString()
+                            redirects++
+                            continue
+                        }
+
+                        if (code == 403 || code == 416 || code == 401) {
+                            lastHttpCode = code
+                            lastError = RangeRejectedException(code)
+                            connection.disconnect()
+                            conn = null
+                            break
+                        }
+
+                        if (code !in 200..299) {
+                            lastHttpCode = code
+                            throw IOException("HTTP $code (HttpURLConnection)")
+                        }
+
+                        val rawType = connection.contentType?.substringBefore(';')?.trim()?.lowercase()
+                        if (rawType == "text/html" || rawType == "application/xhtml+xml") {
+                            throw HtmlLandingPageException(currentUrl)
+                        }
+
+                        val totalLen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            connection.contentLengthLong
+                        } else {
+                            connection.contentLength.toLong()
+                        }
+                        onResolvedMeta(totalLen, connection.contentType)
+
+                        val buffer = ByteArray(IO_BUFFER_BYTES)
+                        var downloaded = 0L
+                        var lastSnapshotMs = System.currentTimeMillis()
+                        var segWindowBytes = 0L
+                        var lastSpeedTimeNs = System.nanoTime()
+
+                        BufferedInputStream(connection.inputStream, IO_BUFFER_BYTES).use { input ->
+                            BufferedOutputStream(FileOutputStream(partFile, false), IO_BUFFER_BYTES).use { output ->
+                                while (true) {
+                                    if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                                        throw CancellationException("Fallback stream cancelled")
+                                    }
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    segWindowBytes += read
+                                    onBytesRead(activeSource, read.toLong())
+
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastSnapshotMs >= PROGRESS_FLUSH_INTERVAL_MS) {
+                                        val nowNs = System.nanoTime()
+                                        val dtSec = ((nowNs - lastSpeedTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                                        val segSpeed = (segWindowBytes / dtSec).toLong()
+                                        segWindowBytes = 0L
+                                        lastSpeedTimeNs = nowNs
+                                        lastSnapshotMs = nowMs
+                                        onSegmentStateUpdated(
+                                            SegmentProgressSnapshot(
+                                                segmentIndex = 0,
+                                                downloadedBytes = downloaded,
+                                                network = activeSource,
+                                                isComplete = false,
+                                                speedBytesPerSec = segSpeed
+                                            )
+                                        )
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+
+                        if (downloaded <= 0L) {
+                            throw IOException("Empty stream from HttpURLConnection")
+                        }
+
+                        onSegmentStateUpdated(
+                            SegmentProgressSnapshot(
+                                segmentIndex = 0,
+                                downloadedBytes = downloaded,
+                                network = activeSource,
+                                isComplete = true,
+                                speedBytesPerSec = 0L
+                            )
+                        )
+                        return
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (html: HtmlLandingPageException) {
+                    throw html
+                } catch (e: Exception) {
+                    lastError = e
+                } finally {
+                    runCatching { conn?.disconnect() }
+                }
+            }
+
+            if (lastHttpCode != null) {
+                throw RangeRejectedException(lastHttpCode)
+            }
+            throw lastError ?: IOException("HttpURLConnection fallback failed")
+        } finally {
+            threadCounter.decrementAndGet()
+            updateCounters()
+        }
+    }
+
+    private fun probeUrl(rawUrl: String, headers: DownloadRequestHeaders): ProbeResult {
+        val cleanUrl = VideoResolver.unescapeExtractedUrl(rawUrl)
+        val client = networkManager.getProbeClient().client
+        var headRejectedCode: Int? = null
+
+        // Step 1: HEAD probe — NEVER fail if CDN rejects HEAD with 403/405/400/401
         val headResult = runCatching {
             val headReq = Request.Builder()
-                .url(rawUrl)
+                .url(cleanUrl)
                 .head()
-                .applyCapturedHeaders(rawUrl, headers)
+                .applyStrategyHeaders(cleanUrl, headers, DownloadFetchStrategy.FULL_RANGE)
                 .build()
             client.newCall(headReq).execute().use { resp ->
                 if (resp.isSuccessful) {
                     parseProbeResponse(resp, isRangeGet = false, fallbackHeaders = headers)
                 } else {
+                    if (resp.code == 403 || resp.code == 405 || resp.code == 400 || resp.code == 401) {
+                        headRejectedCode = resp.code
+                    }
                     null
                 }
             }
         }.getOrNull()
 
         if (headResult != null && headResult.isHtmlPage) {
-            return headResult
+            return headResult.copy(headRejectedCode = headRejectedCode)
         }
         if (headResult != null && headResult.contentLength > 0L && headResult.supportsRanges) {
-            return headResult
+            return headResult.copy(headRejectedCode = headRejectedCode)
         }
 
-        val probeTarget = headResult?.finalUrl ?: rawUrl
-        val rangeReq = Request.Builder()
-            .url(probeTarget)
-            .get()
-            .header("Range", "bytes=0-0")
-            .header("Accept-Encoding", "identity")
-            .applyCapturedHeaders(probeTarget, headers)
-            .build()
-
-        val rangeProbeCode = client.newCall(rangeReq).execute().use { resp ->
-            if (resp.isSuccessful || resp.code == 206) {
-                return parseProbeResponse(resp, isRangeGet = true, fallbackHeaders = headers)
-            }
-            resp.code
-        }
-
-        // Smart Single-Stream Fallback: if CDN rejects Range with 403/416/401, retry with clean GET (no Range header)
-        if (rangeProbeCode == 403 || rangeProbeCode == 416 || rangeProbeCode == 401) {
-            val cleanGetReq = Request.Builder()
+        // Step 2: GET with Range: bytes=0-0 (Attempt 1 headers)
+        val probeTarget = VideoResolver.unescapeExtractedUrl(headResult?.finalUrl ?: cleanUrl)
+        val rangeProbeResult = runCatching {
+            val rangeReq = Request.Builder()
                 .url(probeTarget)
                 .get()
-                .applyCapturedHeaders(probeTarget, headers)
+                .header("Range", "bytes=0-0")
+                .header("Accept-Encoding", "identity")
+                .applyStrategyHeaders(probeTarget, headers, DownloadFetchStrategy.FULL_RANGE)
                 .build()
-            return client.newCall(cleanGetReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IOException("Server returned HTTP ${resp.code}")
+
+            client.newCall(rangeReq).execute().use { resp ->
+                if (resp.isSuccessful || resp.code == 206) {
+                    Pair(parseProbeResponse(resp, isRangeGet = true, fallbackHeaders = headers), null as Int?)
+                } else {
+                    Pair(null as ProbeResult?, resp.code)
                 }
-                parseProbeResponse(resp, isRangeGet = false, fallbackHeaders = headers)
-                    .copy(supportsRanges = false)
             }
+        }.getOrElse {
+            Pair(null, 403)
+        }
+
+        rangeProbeResult.first?.let { okProbe ->
+            return okProbe.copy(headRejectedCode = headRejectedCode)
+        }
+
+        val rangeProbeCode = rangeProbeResult.second ?: 403
+        // NEVER abort at probe stage on 403/416/401/400/405 — cascade cleanly through Attempts 2 -> 3 -> 4!
+        if (rangeProbeCode == 403 || rangeProbeCode == 416 || rangeProbeCode == 401 ||
+            rangeProbeCode == 400 || rangeProbeCode == 405
+        ) {
+            val fallbackFileName = FormatUtils.extractSmartFileName(
+                url = probeTarget,
+                contentDisposition = headers.contentDisposition,
+                mimeType = headers.mimeType
+            )
+            val fallbackMime = headers.mimeType
+                ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                ?: guessMimeType(fallbackFileName)
+            return ProbeResult(
+                finalUrl = probeTarget,
+                fileName = fallbackFileName,
+                mimeType = fallbackMime,
+                contentLength = -1L,
+                supportsRanges = false,
+                etag = null,
+                lastModified = null,
+                contentDisposition = headers.contentDisposition,
+                isHtmlPage = false,
+                preferredStrategy = DownloadFetchStrategy.SINGLE_GET_REFERER,
+                headRejectedCode = headRejectedCode,
+                initialRejectionCode = rangeProbeCode
+            )
         }
 
         throw IOException("Server returned HTTP $rangeProbeCode")
@@ -1064,14 +1437,7 @@ class SegmentedDownloadEngine(
         return contentType == "text/html" || contentType == "application/xhtml+xml"
     }
 
-    private fun Request.Builder.applyCapturedHeaders(
-        targetUrl: String,
-        headers: DownloadRequestHeaders
-    ): Request.Builder {
-        val cleanedUa = cleanMobileChromeUa(headers.userAgent)
-        header("User-Agent", cleanedUa)
-        header("Accept", "*/*")
-
+    private fun resolveDefaultReferer(targetUrl: String, headers: DownloadRequestHeaders): String? {
         val host = runCatching { Uri.parse(targetUrl).host.orEmpty().lowercase() }.getOrDefault("")
         val isInstagramCdn = host.contains("cdninstagram.com") ||
             host.contains("fbcdn.net") ||
@@ -1083,7 +1449,7 @@ class SegmentedDownloadEngine(
             host.contains("musical.ly")
         val isFacebookCdn = host.contains("facebook.com") && !isInstagramCdn
 
-        val resolvedReferer = when {
+        return when {
             isInstagramCdn -> headers.referer
                 ?.takeIf { it.isNotBlank() && !it.contains("/embed/", ignoreCase = true) }
                 ?: InstagramDirectExtractor.INSTAGRAM_REFERER
@@ -1091,16 +1457,46 @@ class SegmentedDownloadEngine(
             isFacebookCdn -> headers.referer?.takeIf { it.isNotBlank() } ?: "https://www.facebook.com/"
             else -> headers.referer?.takeIf { it.isNotBlank() }
         }
-        val resolvedOrigin = when {
-            isInstagramCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: InstagramDirectExtractor.INSTAGRAM_ORIGIN
-            isTikTokCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: "https://www.tiktok.com"
-            isFacebookCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: "https://www.facebook.com"
-            else -> headers.origin?.takeIf { it.isNotBlank() }
+    }
+
+    private fun Request.Builder.applyStrategyHeaders(
+        targetUrl: String,
+        headers: DownloadRequestHeaders,
+        strategy: DownloadFetchStrategy
+    ): Request.Builder {
+        val cleanedUa = cleanMobileChromeUa(headers.userAgent)
+        header("User-Agent", cleanedUa)
+        header("Accept", "*/*")
+
+        if (strategy == DownloadFetchStrategy.SINGLE_GET_BARE) {
+            // Attempt 3: NO Referer, NO Origin, NO Cookie — clean Chrome UA + Accept: */* only
+            return this
         }
 
+        val resolvedReferer = resolveDefaultReferer(targetUrl, headers)
         headers.cookie?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
         resolvedReferer?.let { header("Referer", it) }
-        resolvedOrigin?.let { header("Origin", it) }
+
+        if (strategy == DownloadFetchStrategy.FULL_RANGE) {
+            val host = runCatching { Uri.parse(targetUrl).host.orEmpty().lowercase() }.getOrDefault("")
+            val isInstagramCdn = host.contains("cdninstagram.com") ||
+                host.contains("fbcdn.net") ||
+                host.contains("instagram.com")
+            val isTikTokCdn = host.contains("tiktok.com") ||
+                host.contains("tiktokcdn.com") ||
+                host.contains("byteoversea.com") ||
+                host.contains("ibytedtos.com") ||
+                host.contains("musical.ly")
+            val isFacebookCdn = host.contains("facebook.com") && !isInstagramCdn
+
+            val resolvedOrigin = when {
+                isInstagramCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: InstagramDirectExtractor.INSTAGRAM_ORIGIN
+                isTikTokCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: "https://www.tiktok.com"
+                isFacebookCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: "https://www.facebook.com"
+                else -> headers.origin?.takeIf { it.isNotBlank() }
+            }
+            resolvedOrigin?.let { header("Origin", it) }
+        }
         return this
     }
 

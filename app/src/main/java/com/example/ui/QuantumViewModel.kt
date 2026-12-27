@@ -469,7 +469,7 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun startDirectOptionDownload(info: ResolvedVideoInfo, option: VideoQualityOption) {
-        val directUrl = option.directUrl ?: return
+        val directUrl = option.directUrl?.let { VideoResolver.unescapeExtractedUrl(it) }?.takeIf { it.isNotBlank() } ?: return
         _qualityPickerState.value = QualityPickerUiState.Hidden
         val baseTitle = FormatUtils.sanitizeFileName(info.title).take(75)
             .ifBlank { "Instagram_Video" }
@@ -483,6 +483,7 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
             url = directUrl,
             fileName = fileName,
             headers = DownloadRequestHeaders(
+                cookie = option.cookie,
                 userAgent = option.userAgent,
                 referer = option.referer,
                 origin = option.origin,

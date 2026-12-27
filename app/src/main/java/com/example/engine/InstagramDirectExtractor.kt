@@ -24,6 +24,7 @@ data class InstagramDirectResult(
     val referer: String,
     val origin: String,
     val userAgent: String,
+    val cookie: String? = null,
     val viaSniffer: Boolean = false
 )
 
@@ -126,10 +127,12 @@ object InstagramDirectExtractor {
         val embedUrls = buildEmbedUrls(url)
 
         for (embedUrl in embedUrls) {
-            val html = runCatching { fetchEmbedHtml(embedUrl, client) }.getOrNull() ?: continue
-            val unescaped = unescapeEmbedHtml(html)
-            val mp4Url = findDirectMp4Url(unescaped) ?: continue
-            val title = extractFriendlyTitle(unescaped, code, url.contains("/p/", ignoreCase = true))
+            val fetched = runCatching { fetchEmbedHtml(embedUrl, client) }.getOrNull() ?: continue
+            val unescapedHtml = unescapeEmbedHtml(fetched.html)
+            val rawMp4Url = findDirectMp4Url(unescapedHtml) ?: continue
+            val mp4Url = cleanCandidateUrl(rawMp4Url)
+            if (!isUsableMp4Url(mp4Url)) continue
+            val title = extractFriendlyTitle(unescapedHtml, code, url.contains("/p/", ignoreCase = true))
 
             return InstagramDirectResult(
                 mp4Url = mp4Url,
@@ -138,13 +141,19 @@ object InstagramDirectExtractor {
                 referer = INSTAGRAM_REFERER,
                 origin = INSTAGRAM_ORIGIN,
                 userAgent = CHROME_USER_AGENT,
+                cookie = fetched.cookieHeader,
                 viaSniffer = false
             )
         }
         return null
     }
 
-    private fun fetchEmbedHtml(embedUrl: String, client: OkHttpClient): String? {
+    private data class EmbedFetchResponse(
+        val html: String,
+        val cookieHeader: String?
+    )
+
+    private fun fetchEmbedHtml(embedUrl: String, client: OkHttpClient): EmbedFetchResponse? {
         val request = Request.Builder()
             .url(embedUrl)
             .get()
@@ -160,7 +169,24 @@ object InstagramDirectExtractor {
 
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
-            response.body?.string()?.takeIf { it.isNotBlank() }
+            val html = response.body?.string()?.takeIf { it.isNotBlank() } ?: return null
+            // Capture anonymous session cookies (Set-Cookie) returned by Instagram embed page
+            val cookieMap = LinkedHashMap<String, String>()
+            val allResponses = generateSequence(response) { it.priorResponse }.toList().asReversed()
+            for (resp in allResponses) {
+                for (rawCookie in resp.headers("Set-Cookie")) {
+                    val pair = rawCookie.substringBefore(';').trim()
+                    val name = pair.substringBefore('=').trim()
+                    val value = pair.substringAfter('=', "").trim()
+                    if (name.isNotBlank() && value.isNotBlank()) {
+                        cookieMap[name] = value
+                    }
+                }
+            }
+            val combinedCookie = cookieMap.entries
+                .takeIf { it.isNotEmpty() }
+                ?.joinToString("; ") { "${it.key}=${it.value}" }
+            EmbedFetchResponse(html = html, cookieHeader = combinedCookie)
         }
     }
 
@@ -168,12 +194,10 @@ object InstagramDirectExtractor {
         return rawHtml
             .replace("\\\\/", "/")
             .replace("\\/", "/")
-            .replace("\\u0026", "&")
-            .replace("\\u00253D", "=")
-            .replace("\\u00252F", "/")
-            .replace("\\u003C", "<")
-            .replace("\\u003E", ">")
-            .replace("&amp;", "&")
+            .replace("\\u0026", "&", ignoreCase = true)
+            .replace("\\u0025", "%", ignoreCase = true)
+            .replace("\\u003d", "=", ignoreCase = true)
+            .replace("&amp;", "&", ignoreCase = true)
     }
 
     private fun findDirectMp4Url(html: String): String? {
@@ -195,12 +219,7 @@ object InstagramDirectExtractor {
     }
 
     private fun cleanCandidateUrl(raw: String): String {
-        return raw
-            .replace("\\/", "/")
-            .replace("\\u0026", "&")
-            .replace("&amp;", "&")
-            .trim()
-            .trimEnd('"', '\'', '\\', ')', ';', ',')
+        return VideoResolver.unescapeExtractedUrl(raw)
     }
 
     private fun isUsableMp4Url(url: String): Boolean {
@@ -337,13 +356,24 @@ object InstagramDirectExtractor {
                 val capturedUrl = withTimeoutOrNull(timeoutMs) { deferred.await() }
                 if (!capturedUrl.isNullOrBlank()) {
                     val isPost = url.contains("/p/", ignoreCase = true)
+                    val cleanedMp4 = cleanCandidateUrl(capturedUrl)
+                    val sniffCookies = runCatching {
+                        val cm = android.webkit.CookieManager.getInstance()
+                        val igCookie = cm.getCookie(INSTAGRAM_ORIGIN).orEmpty().trim()
+                        val cdnCookie = cm.getCookie(cleanedMp4).orEmpty().trim()
+                        listOf(igCookie, cdnCookie)
+                            .filter { it.isNotBlank() }
+                            .joinToString("; ")
+                            .takeIf { it.isNotBlank() }
+                    }.getOrNull()
                     InstagramDirectResult(
-                        mp4Url = cleanCandidateUrl(capturedUrl),
+                        mp4Url = cleanedMp4,
                         title = if (isPost) "Instagram_Post_$code" else "Instagram_Reel_$code",
                         shortcode = code,
                         referer = INSTAGRAM_REFERER,
                         origin = INSTAGRAM_ORIGIN,
                         userAgent = CHROME_USER_AGENT,
+                        cookie = sniffCookies,
                         viaSniffer = true
                     )
                 } else {
