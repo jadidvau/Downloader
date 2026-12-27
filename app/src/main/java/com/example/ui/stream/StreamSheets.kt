@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
@@ -51,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -76,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.stream.CustomSourceType
 import com.example.stream.CustomStreamSource
+import com.example.stream.ResolvedAddonStream
 import com.example.stream.StreamItem
 
 private val GENRE_FILTERS = listOf("All", "Classic", "Sci-Fi", "Mystery", "Documentary", "Comedy", "Drama")
@@ -87,12 +90,17 @@ fun StreamDetailSheet(
     item: StreamItem,
     isInMyList: Boolean,
     isResolving: Boolean,
+    isLoadingStreams: Boolean = false,
+    addonStreams: List<ResolvedAddonStream> = emptyList(),
     moreLikeThis: List<StreamItem>,
     onPlay: (StreamItem) -> Unit,
+    onPlayResolvedStream: (StreamItem, ResolvedAddonStream) -> Unit = { _, _ -> },
     onDownloadOffline: (StreamItem) -> Unit,
+    onDownloadResolvedStream: (StreamItem, ResolvedAddonStream) -> Unit = { _, _ -> },
     onToggleMyList: (StreamItem) -> Unit,
     onShare: (StreamItem) -> Unit,
     onSelectRelated: (StreamItem) -> Unit,
+    onOpenAddons: () -> Unit = {},
     onPlayerInfoHint: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -310,6 +318,150 @@ fun StreamDetailSheet(
                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                     color = StreamColors.TextSecondary
                 )
+
+                // Parallel Addon Streams Section (for Cinemeta / Stremio catalog entries)
+                if (!item.imdbId.isNullOrBlank() && item.archiveIdentifier.isNullOrBlank() && item.directUrl.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Available Addon Streams",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = StreamColors.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    when {
+                        isLoadingStreams -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(StreamColors.Surface)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = StreamColors.Crimson,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Querying enabled addons in parallel...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StreamColors.TextSecondary
+                                )
+                            }
+                        }
+
+                        addonStreams.isEmpty() -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(StreamColors.Surface)
+                                    .border(1.dp, StreamColors.HairlineBorder, RoundedCornerShape(10.dp))
+                                    .padding(14.dp)
+                            ) {
+                                Text(
+                                    text = "No stream addon matched this title yet.",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = StreamColors.TextPrimary
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Cinemeta provides official movie & series catalogs and metadata. Install any legal Stremio-compatible stream addon or add a custom link to play.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StreamColors.TextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = onOpenAddons,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("stream_detail_open_addons_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Extension,
+                                        contentDescription = null,
+                                        tint = StreamColors.Crimson,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Open Addon Manager",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = StreamColors.TextPrimary
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                addonStreams.take(10).forEachIndexed { idx, stream ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(StreamColors.Surface)
+                                            .border(1.dp, StreamColors.HairlineBorder, RoundedCornerShape(10.dp))
+                                            .clickable { onPlayResolvedStream(item, stream) }
+                                            .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp)
+                                            .testTag("stream_detail_addon_stream_$idx"),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(StreamColors.Crimson.copy(alpha = 0.18f))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = stream.qualityLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFeatureSettings = "tnum"
+                                                ),
+                                                color = StreamColors.TextPrimary
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stream.title,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = StreamColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (stream.description.isNotBlank()) {
+                                                Text(
+                                                    text = stream.description,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = StreamColors.TextSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onDownloadResolvedStream(item, stream) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = stringResource(R.string.cd_stream_download_offline),
+                                                tint = StreamColors.TextSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(18.dp))
 

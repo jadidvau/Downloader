@@ -1,6 +1,10 @@
 package com.example
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.example.data.DataUsageTracker
 import com.example.data.DownloadDatabase
 import com.example.data.DownloadRepository
@@ -10,11 +14,15 @@ import com.example.engine.VideoResolver
 import com.example.network.NetworkInterfaceManager
 import com.example.scheduler.DownloadScheduler
 import com.example.service.DownloadService
+import com.example.stream.AddonManager
 import com.example.stream.StreamCatalogRepository
 import com.example.stream.StreamStore
 import com.example.updater.UpdateManager
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
 
-class QuantumApp : Application() {
+class QuantumApp : Application(), ImageLoaderFactory {
     lateinit var preferences: QuantumPreferences
         private set
 
@@ -40,6 +48,9 @@ class QuantumApp : Application() {
         private set
 
     lateinit var streamStore: StreamStore
+        private set
+
+    lateinit var addonManager: AddonManager
         private set
 
     lateinit var streamCatalogRepository: StreamCatalogRepository
@@ -90,8 +101,52 @@ class QuantumApp : Application() {
             syncSchedule()
         }
         streamStore = StreamStore(this)
-        streamCatalogRepository = StreamCatalogRepository(networkManager)
+        addonManager = AddonManager(
+            context = this,
+            networkManager = networkManager
+        )
+        streamCatalogRepository = StreamCatalogRepository(
+            context = this,
+            networkManager = networkManager,
+            addonManager = addonManager
+        )
         updateManager = UpdateManager(this)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        val imageHttpClient = OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                    )
+                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
+
+        return ImageLoader.Builder(this)
+            .okHttpClient(imageHttpClient)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "quantum_image_cache"))
+                    .maxSizeBytes(100L * 1024L * 1024L)
+                    .build()
+            }
+            .respectCacheHeaders(false)
+            .crossfade(true)
+            .build()
     }
 
     override fun onTerminate() {

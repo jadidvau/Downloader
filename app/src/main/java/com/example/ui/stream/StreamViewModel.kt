@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.QuantumApp
 import com.example.stream.CustomSourceType
 import com.example.stream.CustomStreamSource
+import com.example.stream.InstalledAddon
+import com.example.stream.ResolvedAddonStream
 import com.example.stream.StreamItem
 import com.example.stream.StreamType
 import com.example.stream.WatchProgress
@@ -24,16 +26,26 @@ import java.util.UUID
 data class StreamUiState(
     val featuredItem: StreamItem? = null,
     val top10: List<StreamItem> = emptyList(),
+    val popularMovies: List<StreamItem> = emptyList(),
+    val popularSeries: List<StreamItem> = emptyList(),
+    val topRatedMovies: List<StreamItem> = emptyList(),
     val classicCinema: List<StreamItem> = emptyList(),
     val sciFiMystery: List<StreamItem> = emptyList(),
     val documentaries: List<StreamItem> = emptyList(),
+    val extraAddonRows: List<Pair<String, List<StreamItem>>> = emptyList(),
     val customItems: List<StreamItem> = emptyList(),
     val myList: List<StreamItem> = emptyList(),
     val continueWatching: List<WatchProgress> = emptyList(),
     val customSources: List<CustomStreamSource> = emptyList(),
+    val installedAddons: List<InstalledAddon> = emptyList(),
+    val isInstallingAddon: Boolean = false,
+    val addonInstallError: String? = null,
     val isLoading: Boolean = true,
     val isRefreshingSources: Boolean = false,
     val isResolvingStream: Boolean = false,
+    val isLoadingDetailStreams: Boolean = false,
+    val detailStreams: List<ResolvedAddonStream> = emptyList(),
+    val detailMetaItem: StreamItem? = null,
     val errorMessage: String? = null,
     val searchQuery: String = "",
     val selectedGenreFilter: String = "All",
@@ -44,14 +56,19 @@ data class StreamUiState(
     val myListIds: Set<String>
         get() = myList.mapTo(mutableSetOf()) { it.id }
 
+    val enabledAddonCount: Int
+        get() = installedAddons.count { it.isEnabled }
+
     val allLoadedItems: List<StreamItem>
-        get() = (customItems + top10 + classicCinema + sciFiMystery + documentaries).distinctBy { it.id }
+        get() = (popularMovies + popularSeries + topRatedMovies + customItems + top10 + classicCinema + sciFiMystery + documentaries)
+            .distinctBy { it.id }
 }
 
 class StreamViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as QuantumApp
     private val store = app.streamStore
     private val repo = app.streamCatalogRepository
+    private val addonManager = app.addonManager
 
     private val _uiState = MutableStateFlow(StreamUiState())
     val uiState: StateFlow<StreamUiState> = _uiState.asStateFlow()
@@ -60,7 +77,9 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     private var searchJob: Job? = null
+    private var detailJob: Job? = null
     private var loadedSourcesSnapshot: List<CustomStreamSource> = emptyList()
+    private var loadedAddonsKey: String = ""
 
     init {
         viewModelScope.launch {
@@ -83,15 +102,30 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
-        refreshCatalog()
+        viewModelScope.launch {
+            addonManager.addons.collect { addons ->
+                val newKey = addons.joinToString("|") { "${it.id}:${it.isEnabled}:${it.orderIndex}" }
+                _uiState.update { it.copy(installedAddons = addons) }
+                if (loadedAddonsKey.isNotEmpty() && newKey != loadedAddonsKey) {
+                    refreshCatalog(forceRefresh = false)
+                }
+                loadedAddonsKey = newKey
+            }
+        }
+        refreshCatalog(forceRefresh = false)
     }
 
-    fun refreshCatalog() {
+    fun refreshCatalog(forceRefresh: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            runCatching { repo.loadCatalog() }
+            if (forceRefresh) {
+                addonManager.clearJsonCache()
+            }
+            runCatching { repo.loadCatalog(forceRefresh = forceRefresh) }
                 .onSuccess { snapshot ->
                     val empty = snapshot.top10.isEmpty() &&
+                        snapshot.popularMovies.isEmpty() &&
+                        snapshot.popularSeries.isEmpty() &&
                         snapshot.classicCinema.isEmpty() &&
                         snapshot.sciFiMystery.isEmpty() &&
                         snapshot.documentaries.isEmpty()
@@ -99,11 +133,15 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             featuredItem = snapshot.featuredItem,
                             top10 = snapshot.top10,
+                            popularMovies = snapshot.popularMovies,
+                            popularSeries = snapshot.popularSeries,
+                            topRatedMovies = snapshot.topRatedMovies,
                             classicCinema = snapshot.classicCinema,
                             sciFiMystery = snapshot.sciFiMystery,
                             documentaries = snapshot.documentaries,
+                            extraAddonRows = snapshot.extraAddonRows,
                             isLoading = false,
-                            errorMessage = if (empty) "Unable to reach Internet Archive catalog. Check connection and retry." else null
+                            errorMessage = if (empty) "Unable to reach catalogs. Check your connection or enabled addons." else null
                         )
                     }
                 }
@@ -111,10 +149,106 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = err.message ?: "Failed to load public-domain catalog"
+                            errorMessage = err.message ?: "Failed to load Stream Hub catalogs"
                         )
                     }
                 }
+        }
+    }
+
+    fun installAddonFromUrl(url: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isInstallingAddon = true, addonInstallError = null) }
+            addonManager.installAddonFromUrl(url)
+                .onSuccess { addon ->
+                    _uiState.update { it.copy(isInstallingAddon = false, addonInstallError = null) }
+                    _events.tryEmit("Installed addon: ${addon.name} v${addon.version}")
+                    refreshCatalog(forceRefresh = false)
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isInstallingAddon = false,
+                            addonInstallError = err.message ?: "Could not install addon"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun toggleAddonEnabled(addonId: String) {
+        viewModelScope.launch { addonManager.toggleAddonEnabled(addonId) }
+    }
+
+    fun uninstallAddon(addonId: String) {
+        viewModelScope.launch {
+            addonManager.uninstallAddon(addonId)
+            _events.tryEmit("Addon removed")
+        }
+    }
+
+    fun moveAddonUp(addonId: String) {
+        viewModelScope.launch { addonManager.moveAddon(addonId, -1) }
+    }
+
+    fun moveAddonDown(addonId: String) {
+        viewModelScope.launch { addonManager.moveAddon(addonId, 1) }
+    }
+
+    fun configureAddon(addon: InstalledAddon) {
+        if (!addonManager.openAddonConfigure(addon)) {
+            _events.tryEmit("No configuration page available for ${addon.name}")
+        }
+    }
+
+    fun loadDetailContext(item: StreamItem) {
+        detailJob?.cancel()
+        _uiState.update {
+            it.copy(
+                detailMetaItem = item,
+                detailStreams = emptyList(),
+                isLoadingDetailStreams = false
+            )
+        }
+        detailJob = viewModelScope.launch {
+            // Enrich metadata from Stremio /meta/{type}/{id}.json if applicable
+            if (!item.imdbId.isNullOrBlank()) {
+                launch {
+                    val enriched = addonManager.fetchMeta(item)
+                    if (enriched != null) {
+                        _uiState.update { state ->
+                            if (state.detailMetaItem?.id == item.id) {
+                                state.copy(detailMetaItem = enriched)
+                            } else state
+                        }
+                    }
+                }
+                // Query ALL enabled stream-providing addons in parallel
+                _uiState.update { it.copy(isLoadingDetailStreams = true) }
+                val addonStreams = addonManager.fetchStreamsFromAllAddons(
+                    type = item.mediaType,
+                    imdbId = item.imdbId
+                )
+                _uiState.update { state ->
+                    if (state.detailMetaItem?.id == item.id) {
+                        state.copy(
+                            detailStreams = addonStreams,
+                            isLoadingDetailStreams = false
+                        )
+                    } else state
+                }
+            }
+        }
+    }
+
+    fun clearDetailContext() {
+        detailJob?.cancel()
+        _uiState.update {
+            it.copy(
+                detailMetaItem = null,
+                detailStreams = emptyList(),
+                isLoadingDetailStreams = false
+            )
         }
     }
 
@@ -252,7 +386,7 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 matchesQ && matchesGenre && matchesYear
             }
 
-            val remoteMatches = repo.searchArchive(
+            val remoteMatches = repo.searchAllCatalogs(
                 query = query,
                 genreFilter = genre,
                 yearFilter = year
@@ -264,19 +398,42 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resolveStream(
         item: StreamItem,
+        onNoDirectStream: ((StreamItem) -> Unit)? = null,
         onResolved: (url: String, type: StreamType) -> Unit
     ) {
         viewModelScope.launch {
+            if (!item.directUrl.isNullOrBlank()) {
+                onResolved(item.directUrl, item.streamType)
+                return@launch
+            }
             _uiState.update { it.copy(isResolvingStream = true) }
-            repo.resolvePlayableStreamUrl(item)
-                .onSuccess { (url, type) ->
-                    _uiState.update { it.copy(isResolvingStream = false) }
-                    onResolved(url, type)
+            if (!item.archiveIdentifier.isNullOrBlank()) {
+                repo.resolvePlayableStreamUrl(item)
+                    .onSuccess { (url, type) ->
+                        _uiState.update { it.copy(isResolvingStream = false) }
+                        onResolved(url, type)
+                    }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(isResolvingStream = false) }
+                        _events.tryEmit(err.message ?: "Could not resolve playable stream")
+                    }
+                return@launch
+            }
+            // Cinemeta / Stremio catalog item: query enabled stream addons in parallel
+            if (!item.imdbId.isNullOrBlank()) {
+                val streams = addonManager.fetchStreamsFromAllAddons(item.mediaType, item.imdbId)
+                _uiState.update { it.copy(isResolvingStream = false) }
+                val playable = streams.firstOrNull { !it.isExternal }
+                if (playable != null) {
+                    onResolved(playable.url, playable.streamType)
+                } else {
+                    onNoDirectStream?.invoke(item)
+                        ?: _events.tryEmit("Install a Stremio stream addon or add a direct URL to play ${item.title}")
                 }
-                .onFailure { err ->
-                    _uiState.update { it.copy(isResolvingStream = false) }
-                    _events.tryEmit(err.message ?: "Could not resolve playable stream")
-                }
+                return@launch
+            }
+            _uiState.update { it.copy(isResolvingStream = false) }
+            _events.tryEmit("No playable stream source found for ${item.title}")
         }
     }
 }

@@ -43,13 +43,17 @@ data class StreamItem(
     val durationText: String = "",
     val qualityBadge: String = "HD",
     val sourceLabel: String = "Internet Archive",
+    val mediaType: String = "movie",
+    val imdbId: String? = null,
+    val rating: String = "",
+    val addonId: String? = null,
     val archiveIdentifier: String? = null,
     val directUrl: String? = null,
     val streamType: StreamType = StreamType.MP4,
     val isCustomSource: Boolean = false
 ) {
     val isResolvable: Boolean
-        get() = !directUrl.isNullOrBlank() || !archiveIdentifier.isNullOrBlank()
+        get() = !directUrl.isNullOrBlank() || !archiveIdentifier.isNullOrBlank() || !imdbId.isNullOrBlank()
 }
 
 data class CustomStreamSource(
@@ -78,4 +82,47 @@ data class StreamPlaybackRequest(
     val resolvedUrl: String,
     val streamType: StreamType,
     val initialPositionMs: Long = 0L
+)
+
+data class AddonCatalogRef(
+    val type: String,
+    val id: String,
+    val name: String,
+    val supportsSearch: Boolean = false
+)
+
+data class InstalledAddon(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val logo: String = "",
+    val manifestUrl: String,
+    val transportBaseUrl: String,
+    val types: List<String> = emptyList(),
+    val resources: List<String> = emptyList(),
+    val catalogs: List<AddonCatalogRef> = emptyList(),
+    val configurable: Boolean = false,
+    val configurationUrl: String? = null,
+    val isBuiltIn: Boolean = false,
+    val isEnabled: Boolean = true,
+    val orderIndex: Int = 0
+) {
+    val providesCatalog: Boolean
+        get() = resources.any { it.equals("catalog", ignoreCase = true) } || catalogs.isNotEmpty()
+    val providesMeta: Boolean
+        get() = resources.any { it.equals("meta", ignoreCase = true) }
+    val providesStream: Boolean
+        get() = resources.any { it.equals("stream", ignoreCase = true) }
+}
+
+data class ResolvedAddonStream(
+    val addonId: String,
+    val addonName: String,
+    val title: String,
+    val description: String,
+    val url: String,
+    val streamType: StreamType,
+    val qualityLabel: String = "HD",
+    val isExternal: Boolean = false
 )

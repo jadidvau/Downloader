@@ -8,6 +8,8 @@ import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.net.TrafficStats
+import android.os.Process
 import android.util.Rational
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -124,6 +126,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -229,6 +232,15 @@ fun QuantumPlayerScreen(
     var subtitlesDisabled by remember { mutableStateOf(false) }
     var externalSubtitleUri by remember { mutableStateOf<Uri?>(null) }
 
+    // Live streaming speed meter state (DefaultBandwidthMeter + TrafficStats byte-rate)
+    val isRemoteStream = remember(mediaUri) {
+        val scheme = mediaUri.scheme?.lowercase().orEmpty()
+        scheme == "http" || scheme == "https"
+    }
+    var liveSpeedBytesPerSec by remember { mutableLongStateOf(0L) }
+    var liveBufferPercent by remember { mutableIntStateOf(0) }
+    var liveResolutionLabel by remember { mutableStateOf<String?>(null) }
+
     // Gesture HUD state (brightness / volume)
     var gestureHudLabel by remember { mutableStateOf<String?>(null) }
     var gestureHudIsBrightness by remember { mutableStateOf(true) }
@@ -274,6 +286,10 @@ fun QuantumPlayerScreen(
         }
     }
 
+    val bandwidthMeter = remember(context) {
+        DefaultBandwidthMeter.Builder(context).build()
+    }
+
     val exoPlayer = remember(mediaUri) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -284,6 +300,7 @@ fun QuantumPlayerScreen(
             )
             .build()
         ExoPlayer.Builder(context)
+            .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
             .build()
             .apply {
@@ -362,9 +379,12 @@ fun QuantumPlayerScreen(
         }
     }
 
-    // Poll playback position smoothly every 250ms and persist Continue Watching every ~3s
-    LaunchedEffect(exoPlayer, isScrubbing) {
+    // Poll playback position smoothly every 250ms, persist Continue Watching every ~3s, and sample live stream speed
+    LaunchedEffect(exoPlayer, isScrubbing, isRemoteStream) {
         var tickCount = 0
+        val uid = Process.myUid()
+        var lastRxBytes = TrafficStats.getUidRxBytes(uid)
+        var lastSampleTimeMs = System.currentTimeMillis()
         while (true) {
             if (!isScrubbing) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -375,7 +395,34 @@ fun QuantumPlayerScreen(
             if (dur > 0L && dur != C.TIME_UNSET) {
                 totalDurationMs = dur
             }
+            liveBufferPercent = exoPlayer.bufferedPercentage.coerceIn(0, 100)
+            exoPlayer.videoFormat?.height?.takeIf { it > 0 }?.let { h ->
+                liveResolutionLabel = when {
+                    h >= 2160 -> "4K"
+                    h >= 1440 -> "1440p"
+                    h >= 1080 -> "1080p"
+                    h >= 720 -> "720p"
+                    h >= 480 -> "480p"
+                    else -> "${h}p"
+                }
+            }
             tickCount++
+            if (isRemoteStream && tickCount % 4 == 0) {
+                val now = System.currentTimeMillis()
+                val elapsedMs = (now - lastSampleTimeMs).coerceAtLeast(1L)
+                val currentRxBytes = TrafficStats.getUidRxBytes(uid)
+                val measured = if (currentRxBytes != TrafficStats.UNSUPPORTED.toLong() &&
+                    lastRxBytes != TrafficStats.UNSUPPORTED.toLong() &&
+                    currentRxBytes >= lastRxBytes
+                ) {
+                    ((currentRxBytes - lastRxBytes) * 1000L) / elapsedMs
+                } else {
+                    (bandwidthMeter.bitrateEstimate / 8L).coerceAtLeast(0L)
+                }
+                liveSpeedBytesPerSec = measured
+                lastRxBytes = currentRxBytes
+                lastSampleTimeMs = now
+            }
             if (tickCount % 12 == 0 && exoPlayer.isPlaying && onSaveWatchProgress != null) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val safeDur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
@@ -839,19 +886,31 @@ fun QuantumPlayerScreen(
                             )
                         }
 
-                        Text(
-                            text = item.fileName,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
-                            ),
-                            color = QuantumTextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(horizontal = 4.dp)
-                        )
+                        ) {
+                            Text(
+                                text = item.fileName,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                ),
+                                color = QuantumTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isRemoteStream) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                LiveSpeedPill(
+                                    bytesPerSec = liveSpeedBytesPerSec,
+                                    resolutionLabel = liveResolutionLabel,
+                                    bufferPercent = liveBufferPercent,
+                                    isBuffering = isBuffering
+                                )
+                            }
+                        }
 
                         // Compact Speed Dropdown Pill (no horizontal overflow!)
                         Box {
@@ -1666,6 +1725,61 @@ private fun formatPlayerTime(positionMs: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+@Composable
+private fun LiveSpeedPill(
+    bytesPerSec: Long,
+    resolutionLabel: String?,
+    bufferPercent: Int,
+    isBuffering: Boolean
+) {
+    val speedMbPerSec = bytesPerSec / (1024f * 1024f)
+    val speedColor = when {
+        isBuffering || speedMbPerSec < 0.5f -> Color(0xFFFF5C8A)
+        speedMbPerSec < 2.0f -> Color(0xFFFFB300)
+        else -> Color(0xFF00E676)
+    }
+    val speedText = when {
+        bytesPerSec >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB/s", speedMbPerSec)
+        bytesPerSec >= 1024L -> String.format(Locale.US, "%.0f KB/s", bytesPerSec / 1024f)
+        else -> "0.0 MB/s"
+    }
+    val segments = buildList {
+        add(speedText)
+        if (!resolutionLabel.isNullOrBlank()) add(resolutionLabel)
+        add("Buffer $bufferPercent%")
+    }.joinToString(" • ")
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color.Black.copy(alpha = 0.62f))
+            .border(1.dp, speedColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .testTag("player_live_speed_pill")
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(speedColor)
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = segments,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = QuantumTextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

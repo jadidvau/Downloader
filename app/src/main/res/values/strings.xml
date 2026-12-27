@@ -73,4 +73,11 @@
     <string name="cd_stream_remove_progress">Remove from Continue Watching</string>
     <string name="cd_player_quality">Select video quality</string>
     <string name="cd_player_load_subtitle">Load external subtitle file</string>
+    <string name="cd_stream_addons">Open Addon Manager</string>
+    <string name="cd_addon_configure">Configure addon</string>
+    <string name="cd_addon_move_up">Move addon up</string>
+    <string name="cd_addon_move_down">Move addon down</string>
+    <string name="cd_addon_uninstall">Uninstall addon</string>
+    <string name="cd_addon_install">Install addon from URL</string>
+    <string name="cd_player_live_speed">Live streaming speed meter</string>
 </resources>

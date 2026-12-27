@@ -1,5 +1,6 @@
 package com.example.stream
 
+import android.content.Context
 import com.example.network.NetworkInterfaceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -13,68 +14,171 @@ import java.util.concurrent.ConcurrentHashMap
 data class StreamCatalogSnapshot(
     val featuredItem: StreamItem?,
     val top10: List<StreamItem>,
+    val popularMovies: List<StreamItem>,
+    val popularSeries: List<StreamItem>,
+    val topRatedMovies: List<StreamItem>,
     val classicCinema: List<StreamItem>,
     val sciFiMystery: List<StreamItem>,
-    val documentaries: List<StreamItem>
+    val documentaries: List<StreamItem>,
+    val extraAddonRows: List<Pair<String, List<StreamItem>>> = emptyList()
 )
 
 class StreamCatalogRepository(
-    private val networkManager: NetworkInterfaceManager
+    private val context: Context,
+    private val networkManager: NetworkInterfaceManager,
+    private val addonManager: AddonManager
 ) {
     private val resolvedUrlCache = ConcurrentHashMap<String, Pair<String, StreamType>>()
 
-    suspend fun loadCatalog(): StreamCatalogSnapshot = coroutineScope {
-        val topDeferred = async {
-            fetchArchiveQuery(
-                query = "mediatype:movies AND collection:(feature_films OR classic_movies)",
-                sort = "downloads desc",
-                rows = 12,
-                genreFallback = "Featured"
-            )
+    suspend fun loadCatalog(forceRefresh: Boolean = false): StreamCatalogSnapshot = coroutineScope {
+        val addons = addonManager.getCurrentAddons().filter { it.isEnabled }
+        val cinemeta = addons.firstOrNull { it.id == AddonManager.CINEMETA_ID }
+        val archiveEnabled = addons.any { it.id == AddonManager.ARCHIVE_ADDON_ID }
+
+        val popularMoviesDef = async {
+            if (cinemeta != null) {
+                addonManager.fetchCatalog(cinemeta, "movie", "top", forceRefresh = forceRefresh)
+            } else emptyList()
         }
-        val classicDeferred = async {
-            fetchArchiveQuery(
-                query = "mediatype:movies AND collection:classic_movies",
-                sort = "downloads desc",
-                rows = 18,
-                genreFallback = "Classic Cinema"
-            )
+        val popularSeriesDef = async {
+            if (cinemeta != null) {
+                addonManager.fetchCatalog(cinemeta, "series", "top", forceRefresh = forceRefresh)
+            } else emptyList()
         }
-        val sciFiDeferred = async {
-            fetchArchiveQuery(
-                query = "mediatype:movies AND collection:feature_films AND (subject:sci-fi OR subject:\"science fiction\" OR subject:mystery OR subject:thriller OR subject:horror)",
-                sort = "downloads desc",
-                rows = 18,
-                genreFallback = "Sci-Fi & Mystery"
-            )
-        }
-        val docDeferred = async {
-            fetchArchiveQuery(
-                query = "mediatype:movies AND (subject:documentary OR collection:prelinger)",
-                sort = "downloads desc",
-                rows = 18,
-                genreFallback = "Documentary"
-            )
+        val topRatedMoviesDef = async {
+            if (cinemeta != null) {
+                addonManager.fetchCatalog(cinemeta, "movie", "imdbRating", forceRefresh = forceRefresh)
+            } else emptyList()
         }
 
-        val topRaw = topDeferred.await()
-        val classics = classicDeferred.await()
-        val sciFi = sciFiDeferred.await()
-        val docs = docDeferred.await()
+        // Expanded Internet Archive public-domain queries (rows=50)
+        val classicDef = async {
+            if (archiveEnabled) {
+                fetchArchiveQuery(
+                    query = "mediatype:movies AND collection:(classic_movies OR feature_films)",
+                    sort = "downloads desc",
+                    rows = 50,
+                    genreFallback = "Classic Cinema",
+                    forceRefresh = forceRefresh
+                )
+            } else emptyList()
+        }
+        val sciFiDef = async {
+            if (archiveEnabled) {
+                fetchArchiveQuery(
+                    query = "mediatype:movies AND collection:feature_films AND (subject:sci-fi OR subject:\"science fiction\" OR subject:mystery OR subject:thriller OR subject:horror)",
+                    sort = "downloads desc",
+                    rows = 40,
+                    genreFallback = "Sci-Fi & Mystery",
+                    forceRefresh = forceRefresh
+                )
+            } else emptyList()
+        }
+        val docsDef = async {
+            if (archiveEnabled) {
+                fetchArchiveQuery(
+                    query = "mediatype:movies AND (subject:documentary OR collection:prelinger)",
+                    sort = "downloads desc",
+                    rows = 40,
+                    genreFallback = "Documentary",
+                    forceRefresh = forceRefresh
+                )
+            } else emptyList()
+        }
 
-        val top10 = (topRaw.ifEmpty { classics }).distinctBy { it.id }.take(10)
-        val featured = top10.firstOrNull { it.description.length > 40 } ?: top10.firstOrNull()
+        // Fetch first catalog row from any user-installed third-party Stremio catalog addons in parallel
+        val thirdPartyCatalogAddons = addons.filter {
+            !it.isBuiltIn && it.providesCatalog && it.catalogs.isNotEmpty()
+        }
+        val extraRowDefs = thirdPartyCatalogAddons.map { addon ->
+            async {
+                val cat = addon.catalogs.first()
+                val items = addonManager.fetchCatalog(
+                    addon = addon,
+                    type = cat.type,
+                    catalogId = cat.id,
+                    forceRefresh = forceRefresh
+                )
+                "${addon.name} • ${cat.name}" to items
+            }
+        }
+
+        val popularMovies = popularMoviesDef.await()
+        val popularSeries = popularSeriesDef.await()
+        val topRatedMovies = topRatedMoviesDef.await()
+        val classics = classicDef.await()
+        val sciFi = sciFiDef.await()
+        val docs = docsDef.await()
+        val extraRows = extraRowDefs.map { it.await() }.filter { it.second.isNotEmpty() }
+
+        val top10 = when {
+            popularMovies.isNotEmpty() -> popularMovies.take(10)
+            popularSeries.isNotEmpty() -> popularSeries.take(10)
+            else -> classics.take(10)
+        }
+        val featured = top10.firstOrNull { it.backdropUrl.isNotBlank() && it.description.length > 30 }
+            ?: top10.firstOrNull()
+            ?: classics.firstOrNull()
 
         StreamCatalogSnapshot(
             featuredItem = featured,
             top10 = top10,
+            popularMovies = popularMovies,
+            popularSeries = popularSeries,
+            topRatedMovies = topRatedMovies,
             classicCinema = classics,
             sciFiMystery = sciFi,
-            documentaries = docs
+            documentaries = docs,
+            extraAddonRows = extraRows
         )
     }
 
-    suspend fun searchArchive(
+    suspend fun searchAllCatalogs(
+        query: String,
+        genreFilter: String? = null,
+        yearFilter: String? = null
+    ): List<StreamItem> = coroutineScope {
+        val addons = addonManager.getCurrentAddons().filter { it.isEnabled }
+        val cinemeta = addons.firstOrNull { it.id == AddonManager.CINEMETA_ID }
+        val archiveEnabled = addons.any { it.id == AddonManager.ARCHIVE_ADDON_ID }
+        val trimmed = query.trim()
+
+        val cinMoviesDef = async {
+            if (cinemeta != null && trimmed.isNotEmpty()) {
+                addonManager.fetchCatalog(cinemeta, "movie", "top", searchQuery = trimmed)
+            } else emptyList()
+        }
+        val cinSeriesDef = async {
+            if (cinemeta != null && trimmed.isNotEmpty()) {
+                addonManager.fetchCatalog(cinemeta, "series", "top", searchQuery = trimmed)
+            } else emptyList()
+        }
+        val archiveDef = async {
+            if (archiveEnabled) {
+                searchArchive(trimmed, genreFilter, yearFilter)
+            } else emptyList()
+        }
+
+        val combined = (cinMoviesDef.await() + cinSeriesDef.await() + archiveDef.await())
+            .distinctBy { it.id }
+
+        combined.filter { item ->
+            val matchesGenre = genreFilter.isNullOrBlank() || genreFilter == "All" ||
+                item.genre.contains(genreFilter, ignoreCase = true) ||
+                item.description.contains(genreFilter, ignoreCase = true)
+            val matchesYear = when (yearFilter) {
+                null, "", "All" -> true
+                "Pre-1950" -> (item.year.toIntOrNull() ?: 9999) < 1950
+                "1950s" -> (item.year.toIntOrNull() ?: 0) in 1950..1959
+                "1960s" -> (item.year.toIntOrNull() ?: 0) in 1960..1969
+                "1970s+" -> (item.year.toIntOrNull() ?: 0) >= 1970
+                else -> true
+            }
+            matchesGenre && matchesYear
+        }
+    }
+
+    private suspend fun searchArchive(
         query: String,
         genreFilter: String? = null,
         yearFilter: String? = null
@@ -108,8 +212,9 @@ class StreamCatalogRepository(
         return fetchArchiveQuery(
             query = parts.joinToString(" AND "),
             sort = "downloads desc",
-            rows = 24,
-            genreFallback = genreFilter ?: "Archive"
+            rows = 30,
+            genreFallback = genreFilter ?: "Archive",
+            forceRefresh = trimmed.isNotEmpty()
         )
     }
 
@@ -119,14 +224,14 @@ class StreamCatalogRepository(
             return Result.success(direct to item.streamType)
         }
         val identifier = item.archiveIdentifier
-            ?: return Result.failure(IllegalArgumentException("No playable source found"))
+            ?: return Result.failure(IllegalArgumentException("Install a stream addon or pick a Public Domain title to play"))
 
         resolvedUrlCache[identifier]?.let { return Result.success(it) }
 
         return withContext(Dispatchers.IO) {
             runCatching {
                 val url = "https://archive.org/metadata/${encode(identifier)}"
-                val body = executeGet(url)
+                val body = addonManager.executeGet(url, forceRefresh = false)
                 val json = JSONObject(body)
                 val files = json.optJSONArray("files")
                     ?: error("No media files listed for $identifier")
@@ -151,7 +256,6 @@ class StreamCatalogRepository(
                         lower.endsWith(".ogv") -> 25
                         else -> -1
                     }
-                    // Prefer reasonably high-quality files without blowing past mobile data when tied
                     val adjusted = if (score > 0 && size in 5_000_000L..1_800_000_000L) score + 5 else score
                     if (adjusted > bestScore) {
                         bestScore = adjusted
@@ -190,6 +294,7 @@ class StreamCatalogRepository(
                                 durationText = "Live / VOD",
                                 qualityBadge = StreamType.inferFromUrl(safeUrl).badge,
                                 sourceLabel = source.name.ifBlank { "Custom Stream" },
+                                addonId = AddonManager.CUSTOM_ADDON_ID,
                                 directUrl = safeUrl,
                                 streamType = StreamType.inferFromUrl(safeUrl),
                                 isCustomSource = true
@@ -198,7 +303,7 @@ class StreamCatalogRepository(
                     }
 
                     CustomSourceType.M3U_PLAYLIST -> {
-                        val content = executeGet(safeUrl)
+                        val content = executeRawGet(safeUrl)
                         parseM3uPlaylist(content, source)
                     }
 
@@ -213,7 +318,8 @@ class StreamCatalogRepository(
         query: String,
         sort: String,
         rows: Int,
-        genreFallback: String
+        genreFallback: String,
+        forceRefresh: Boolean
     ): List<StreamItem> = withContext(Dispatchers.IO) {
         runCatching {
             val url = buildString {
@@ -224,7 +330,7 @@ class StreamCatalogRepository(
                 append("&rows=").append(rows)
                 append("&page=1&output=json")
             }
-            val body = executeGet(url)
+            val body = addonManager.executeGet(url, forceRefresh = forceRefresh)
             val docs = JSONObject(body)
                 .optJSONObject("response")
                 ?.optJSONArray("docs") ?: return@runCatching emptyList()
@@ -253,7 +359,9 @@ class StreamCatalogRepository(
                             backdropUrl = posterUrl,
                             durationText = "Full Film",
                             qualityBadge = "HD • PD",
-                            sourceLabel = "Internet Archive",
+                            sourceLabel = "Public Domain",
+                            mediaType = "movie",
+                            addonId = AddonManager.ARCHIVE_ADDON_ID,
                             archiveIdentifier = identifier,
                             streamType = StreamType.MP4,
                             isCustomSource = false
@@ -296,6 +404,7 @@ class StreamCatalogRepository(
                         durationText = if (type == StreamType.HLS) "Live / Stream" else "VOD",
                         qualityBadge = type.badge,
                         sourceLabel = source.name,
+                        addonId = AddonManager.CUSTOM_ADDON_ID,
                         directUrl = safeStreamUrl,
                         streamType = type,
                         isCustomSource = true
@@ -315,15 +424,14 @@ class StreamCatalogRepository(
 
     private fun loadServerEndpoint(baseUrl: String, source: CustomStreamSource): List<StreamItem> {
         val cleanBase = baseUrl.trimEnd('/')
-        // Try Jellyfin / Emby public/API-key movie listing first
         val jellyfinItems = runCatching {
             val apiParam = if (source.apiKey.isNotBlank()) {
                 "&api_key=${encode(source.apiKey.trim())}"
             } else {
                 ""
             }
-            val listUrl = "$cleanBase/Items?Recursive=true&IncludeItemTypes=Movie&Limit=40$apiParam"
-            val body = executeGet(listUrl, source.apiKey.takeIf { it.isNotBlank() })
+            val listUrl = "$cleanBase/Items?Recursive=true&IncludeItemTypes=Movie&Limit=50$apiParam"
+            val body = executeRawGet(listUrl, source.apiKey.takeIf { it.isNotBlank() })
             val arr = JSONObject(body).optJSONArray("Items") ?: return@runCatching emptyList()
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
@@ -347,6 +455,7 @@ class StreamCatalogRepository(
                             durationText = "Server VOD",
                             qualityBadge = "HD",
                             sourceLabel = source.name,
+                            addonId = AddonManager.CUSTOM_ADDON_ID,
                             directUrl = streamUrl,
                             streamType = StreamType.MP4,
                             isCustomSource = true
@@ -358,8 +467,7 @@ class StreamCatalogRepository(
 
         if (jellyfinItems.isNotEmpty()) return jellyfinItems
 
-        // Fallback: WebDAV / Apache / Nginx HTML directory listing of media files
-        val body = executeGet(baseUrl, source.apiKey.takeIf { it.isNotBlank() })
+        val body = executeRawGet(baseUrl, source.apiKey.takeIf { it.isNotBlank() })
         val hrefRegex = Regex("""href=["']([^"']+\.(?:mp4|mkv|webm|m3u8|mpd))["']""", RegexOption.IGNORE_CASE)
         val found = hrefRegex.findAll(body)
             .map { it.groupValues[1] }
@@ -390,6 +498,7 @@ class StreamCatalogRepository(
                 durationText = "Server VOD",
                 qualityBadge = type.badge,
                 sourceLabel = source.name,
+                addonId = AddonManager.CUSTOM_ADDON_ID,
                 directUrl = resolved,
                 streamType = type,
                 isCustomSource = true
@@ -397,7 +506,7 @@ class StreamCatalogRepository(
         }
     }
 
-    private fun executeGet(url: String, apiKey: String? = null): String {
+    private fun executeRawGet(url: String, apiKey: String? = null): String {
         val client = networkManager.getProbeClient().client
         val builder = Request.Builder()
             .url(url)
