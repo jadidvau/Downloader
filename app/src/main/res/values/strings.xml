@@ -48,6 +48,14 @@
     <string name="cd_player_fullscreen">Toggle fullscreen landscape mode</string>
     <string name="cd_player_external">Open in external media player</string>
     <string name="cd_player_speed">Change playback speed</string>
+    <string name="cd_player_play_pause">Play or pause playback</string>
+    <string name="cd_player_rewind_10">Rewind 10 seconds</string>
+    <string name="cd_player_forward_10">Forward 10 seconds</string>
+    <string name="cd_player_lock">Lock player controls</string>
+    <string name="cd_player_unlock">Unlock player controls</string>
+    <string name="cd_player_mute">Toggle mute</string>
+    <string name="cd_player_aspect_ratio">Cycle aspect ratio</string>
+    <string name="cd_player_tracks">Select audio or subtitle track</string>
     <string name="cd_scheduler_toggle">Toggle night download scheduler</string>
     <string name="cd_wifi_only_toggle">Toggle Wi-Fi only scheduled downloads</string>
     <string name="cd_low_battery_toggle">Toggle low battery guard</string>

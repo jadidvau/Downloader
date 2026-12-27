@@ -57,6 +57,7 @@ data class VideoQualityOption(
     val isAudioOnly: Boolean = false,
     val directUrl: String? = null,
     val referer: String? = null,
+    val origin: String? = null,
     val userAgent: String? = null
 )
 
@@ -387,6 +388,7 @@ class VideoResolver(
             isAudioOnly = false,
             directUrl = result.mp4Url,
             referer = result.referer,
+            origin = result.origin,
             userAgent = result.userAgent
         )
         return ResolvedVideoInfo(

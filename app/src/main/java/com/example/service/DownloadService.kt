@@ -52,6 +52,7 @@ class DownloadService : Service() {
                     cookie = intent?.getStringExtra(EXTRA_COOKIE),
                     userAgent = intent?.getStringExtra(EXTRA_USER_AGENT),
                     referer = intent?.getStringExtra(EXTRA_REFERER),
+                    origin = intent?.getStringExtra(EXTRA_ORIGIN),
                     contentDisposition = intent?.getStringExtra(EXTRA_CONTENT_DISPOSITION),
                     mimeType = intent?.getStringExtra(EXTRA_MIME_TYPE),
                     contentLength = intent?.getLongExtra(EXTRA_CONTENT_LENGTH, -1L) ?: -1L
@@ -256,6 +257,7 @@ class DownloadService : Service() {
         const val EXTRA_COOKIE = "extra_cookie"
         const val EXTRA_USER_AGENT = "extra_user_agent"
         const val EXTRA_REFERER = "extra_referer"
+        const val EXTRA_ORIGIN = "extra_origin"
         const val EXTRA_CONTENT_DISPOSITION = "extra_content_disposition"
         const val EXTRA_MIME_TYPE = "extra_mime_type"
         const val EXTRA_CONTENT_LENGTH = "extra_content_length"
@@ -288,6 +290,7 @@ class DownloadService : Service() {
                 headers.cookie?.let { putExtra(EXTRA_COOKIE, it) }
                 headers.userAgent?.let { putExtra(EXTRA_USER_AGENT, it) }
                 headers.referer?.let { putExtra(EXTRA_REFERER, it) }
+                headers.origin?.let { putExtra(EXTRA_ORIGIN, it) }
                 headers.contentDisposition?.let { putExtra(EXTRA_CONTENT_DISPOSITION, it) }
                 headers.mimeType?.let { putExtra(EXTRA_MIME_TYPE, it) }
                 if (headers.contentLength > 0L) putExtra(EXTRA_CONTENT_LENGTH, headers.contentLength)

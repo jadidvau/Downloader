@@ -52,6 +52,7 @@ data class DownloadRequestHeaders(
     val cookie: String? = null,
     val userAgent: String? = null,
     val referer: String? = null,
+    val origin: String? = null,
     val contentDisposition: String? = null,
     val mimeType: String? = null,
     val contentLength: Long = -1L
@@ -84,6 +85,9 @@ private data class SegmentProgressSnapshot(
 
 class HtmlLandingPageException(val landingUrl: String) :
     IOException("Webpage detected instead of a downloadable file")
+
+class RangeRejectedException(val httpCode: Int) :
+    IOException("Range request rejected with HTTP $httpCode")
 
 class SegmentedDownloadEngine(
     context: Context,
@@ -144,6 +148,7 @@ class SegmentedDownloadEngine(
             cookieHeader = headers.cookie?.takeIf { it.isNotBlank() },
             userAgentHeader = headers.userAgent?.takeIf { it.isNotBlank() },
             refererHeader = headers.referer?.takeIf { it.isNotBlank() },
+            originHeader = headers.origin?.takeIf { it.isNotBlank() },
             contentDispositionHeader = headers.contentDisposition?.takeIf { it.isNotBlank() }
         )
         val id = repository.insertDownload(entity)
@@ -434,6 +439,7 @@ class SegmentedDownloadEngine(
             cookie = entity.cookieHeader,
             userAgent = entity.userAgentHeader,
             referer = entity.refererHeader,
+            origin = entity.originHeader,
             contentDisposition = entity.contentDispositionHeader,
             mimeType = entity.mimeType,
             contentLength = entity.totalBytes
@@ -550,47 +556,77 @@ class SegmentedDownloadEngine(
             }
         }
 
+        var activeSegments = segments
+        var useSingleStreamFallback = false
+
         try {
-            coroutineScope {
-                val tasks = segments.filterNot { it.isComplete }.map { segment ->
-                    async(Dispatchers.IO) {
-                        downloadSegment(
-                            url = entity.finalUrl,
-                            headers = headers,
-                            segment = segment,
-                            supportsRanges = entity.supportsRanges && entity.totalBytes > 0L,
-                            threadCounter = threadCounter,
-                            onSegmentStateUpdated = { snapshot ->
-                                dirtySegmentSnapshots[snapshot.segmentIndex] = snapshot
-                            },
-                            onBytesRead = { source, bytes ->
-                                totalDownloaded.addAndGet(bytes)
-                                totalWindow.addAndGet(bytes)
-                                networkManager.recordBytes(source, bytes)
-                                when (source) {
-                                    NetworkSource.WIFI -> {
-                                        wifiDownloaded.addAndGet(bytes)
-                                        wifiWindow.addAndGet(bytes)
-                                    }
-                                    NetworkSource.MOBILE -> {
-                                        mobileDownloaded.addAndGet(bytes)
-                                        mobileWindow.addAndGet(bytes)
-                                    }
-                                    NetworkSource.DEFAULT -> {
-                                        if (networkManager.telemetry.value.wifiAvailable) {
-                                            wifiDownloaded.addAndGet(bytes)
-                                            wifiWindow.addAndGet(bytes)
-                                        } else {
-                                            mobileDownloaded.addAndGet(bytes)
-                                            mobileWindow.addAndGet(bytes)
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    }
-                }
-                tasks.awaitAll()
+            try {
+                runSegments(
+                    url = entity.finalUrl,
+                    headers = headers,
+                    segments = activeSegments,
+                    supportsRanges = entity.supportsRanges && entity.totalBytes > 0L,
+                    threadCounter = threadCounter,
+                    totalDownloaded = totalDownloaded,
+                    wifiDownloaded = wifiDownloaded,
+                    mobileDownloaded = mobileDownloaded,
+                    totalWindow = totalWindow,
+                    wifiWindow = wifiWindow,
+                    mobileWindow = mobileWindow,
+                    dirtySegmentSnapshots = dirtySegmentSnapshots
+                )
+            } catch (rejected: RangeRejectedException) {
+                if (!entity.supportsRanges) throw rejected
+                // Signed CDN URL rejected Range (403/416/401) -> automatically retry as a single clean GET stream
+                useSingleStreamFallback = true
+                cleanupParts(downloadId)
+                dlDir.mkdirs()
+                totalDownloaded.set(0L)
+                wifiDownloaded.set(0L)
+                mobileDownloaded.set(0L)
+                totalWindow.set(0L)
+                wifiWindow.set(0L)
+                mobileWindow.set(0L)
+                dirtySegmentSnapshots.clear()
+
+                val singleEntity = entity.copy(
+                    supportsRanges = false,
+                    threadCount = 1,
+                    status = DownloadStatus.DOWNLOADING.name,
+                    errorMessage = null,
+                    updatedAt = System.currentTimeMillis()
+                )
+                entity = singleEntity
+                val singleSegment = listOf(
+                    SegmentEntity(
+                        downloadId = entity.id,
+                        segmentIndex = 0,
+                        startByte = 0L,
+                        endByte = -1L,
+                        downloadedBytes = 0L,
+                        assignedNetwork = NetworkSource.DEFAULT.name,
+                        isComplete = false,
+                        tempFilePath = File(dlDir, "part_0.bin").absolutePath
+                    )
+                )
+                activeSegments = singleSegment
+                repository.saveSegments(downloadId, singleSegment)
+                repository.updateDownload(singleEntity)
+
+                runSegments(
+                    url = entity.finalUrl,
+                    headers = headers,
+                    segments = activeSegments,
+                    supportsRanges = false,
+                    threadCounter = threadCounter,
+                    totalDownloaded = totalDownloaded,
+                    wifiDownloaded = wifiDownloaded,
+                    mobileDownloaded = mobileDownloaded,
+                    totalWindow = totalWindow,
+                    wifiWindow = wifiWindow,
+                    mobileWindow = mobileWindow,
+                    dirtySegmentSnapshots = dirtySegmentSnapshots
+                )
             }
         } finally {
             reporterJob.cancel()
@@ -599,17 +635,20 @@ class SegmentedDownloadEngine(
 
         // Byte-length integrity verification before merging into Downloads/
         repository.updateStatus(downloadId, DownloadStatus.MERGING)
-        val mergedLength = segments.sumOf { File(it.tempFilePath).let { f -> if (f.exists()) f.length() else 0L } }
-        if (entity.totalBytes > 0L && mergedLength != entity.totalBytes) {
+        val mergedLength = activeSegments.sumOf { File(it.tempFilePath).let { f -> if (f.exists()) f.length() else 0L } }
+        if (!useSingleStreamFallback && entity.totalBytes > 0L && mergedLength != entity.totalBytes) {
             throw IOException(
                 "Integrity check failed: expected ${entity.totalBytes} bytes, got $mergedLength bytes"
             )
+        }
+        if (mergedLength <= 0L) {
+            throw IOException("Downloaded file is empty")
         }
 
         val (savedPath, contentUri) = mergeSegmentsToDownloads(
             fileName = entity.fileName,
             mimeType = entity.mimeType,
-            segments = segments.sortedBy { it.segmentIndex }
+            segments = activeSegments.sortedBy { it.segmentIndex }
         )
 
         repository.markCompleted(
@@ -641,6 +680,63 @@ class SegmentedDownloadEngine(
                 isComplete = snap.isComplete,
                 speedBps = snap.speedBytesPerSec
             )
+        }
+    }
+
+    private suspend fun runSegments(
+        url: String,
+        headers: DownloadRequestHeaders,
+        segments: List<SegmentEntity>,
+        supportsRanges: Boolean,
+        threadCounter: AtomicInteger,
+        totalDownloaded: AtomicLong,
+        wifiDownloaded: AtomicLong,
+        mobileDownloaded: AtomicLong,
+        totalWindow: AtomicLong,
+        wifiWindow: AtomicLong,
+        mobileWindow: AtomicLong,
+        dirtySegmentSnapshots: ConcurrentHashMap<Int, SegmentProgressSnapshot>
+    ) {
+        coroutineScope {
+            val tasks = segments.filterNot { it.isComplete }.map { segment ->
+                async(Dispatchers.IO) {
+                    downloadSegment(
+                        url = url,
+                        headers = headers,
+                        segment = segment,
+                        supportsRanges = supportsRanges,
+                        threadCounter = threadCounter,
+                        onSegmentStateUpdated = { snapshot ->
+                            dirtySegmentSnapshots[snapshot.segmentIndex] = snapshot
+                        },
+                        onBytesRead = { source, bytes ->
+                            totalDownloaded.addAndGet(bytes)
+                            totalWindow.addAndGet(bytes)
+                            networkManager.recordBytes(source, bytes)
+                            when (source) {
+                                NetworkSource.WIFI -> {
+                                    wifiDownloaded.addAndGet(bytes)
+                                    wifiWindow.addAndGet(bytes)
+                                }
+                                NetworkSource.MOBILE -> {
+                                    mobileDownloaded.addAndGet(bytes)
+                                    mobileWindow.addAndGet(bytes)
+                                }
+                                NetworkSource.DEFAULT -> {
+                                    if (networkManager.telemetry.value.wifiAvailable) {
+                                        wifiDownloaded.addAndGet(bytes)
+                                        wifiWindow.addAndGet(bytes)
+                                    } else {
+                                        mobileDownloaded.addAndGet(bytes)
+                                        mobileWindow.addAndGet(bytes)
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+            tasks.awaitAll()
         }
     }
 
@@ -687,15 +783,18 @@ class SegmentedDownloadEngine(
                 try {
                     val reqBuilder = Request.Builder()
                         .url(url)
-                        .header("Accept-Encoding", "identity")
-                        .applyCapturedHeaders(headers)
+                        .applyCapturedHeaders(url, headers)
 
                     if (supportsRanges && segment.endByte >= segment.startByte) {
                         val rangeStart = segment.startByte + downloaded
+                        reqBuilder.header("Accept-Encoding", "identity")
                         reqBuilder.header("Range", "bytes=$rangeStart-${segment.endByte}")
                     }
 
                     bound.client.newCall(reqBuilder.build()).execute().use { response ->
+                        if (supportsRanges && (response.code == 403 || response.code == 416 || response.code == 401)) {
+                            throw RangeRejectedException(response.code)
+                        }
                         if (!response.isSuccessful && response.code != 206) {
                             throw IOException("HTTP ${response.code} on segment ${segment.segmentIndex}")
                         }
@@ -790,6 +889,8 @@ class SegmentedDownloadEngine(
                     throw ce
                 } catch (html: HtmlLandingPageException) {
                     throw html
+                } catch (rejected: RangeRejectedException) {
+                    throw rejected
                 } catch (e: Exception) {
                     lastError = e
                     lastFailedSource = bound.source
@@ -864,7 +965,7 @@ class SegmentedDownloadEngine(
             val headReq = Request.Builder()
                 .url(rawUrl)
                 .head()
-                .applyCapturedHeaders(headers)
+                .applyCapturedHeaders(rawUrl, headers)
                 .build()
             client.newCall(headReq).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -882,20 +983,39 @@ class SegmentedDownloadEngine(
             return headResult
         }
 
+        val probeTarget = headResult?.finalUrl ?: rawUrl
         val rangeReq = Request.Builder()
-            .url(headResult?.finalUrl ?: rawUrl)
+            .url(probeTarget)
             .get()
             .header("Range", "bytes=0-0")
             .header("Accept-Encoding", "identity")
-            .applyCapturedHeaders(headers)
+            .applyCapturedHeaders(probeTarget, headers)
             .build()
 
-        return client.newCall(rangeReq).execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 206) {
-                throw IOException("Server returned HTTP ${resp.code}")
+        val rangeProbeCode = client.newCall(rangeReq).execute().use { resp ->
+            if (resp.isSuccessful || resp.code == 206) {
+                return parseProbeResponse(resp, isRangeGet = true, fallbackHeaders = headers)
             }
-            parseProbeResponse(resp, isRangeGet = true, fallbackHeaders = headers)
+            resp.code
         }
+
+        // Smart Single-Stream Fallback: if CDN rejects Range with 403/416/401, retry with clean GET (no Range header)
+        if (rangeProbeCode == 403 || rangeProbeCode == 416 || rangeProbeCode == 401) {
+            val cleanGetReq = Request.Builder()
+                .url(probeTarget)
+                .get()
+                .applyCapturedHeaders(probeTarget, headers)
+                .build()
+            return client.newCall(cleanGetReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("Server returned HTTP ${resp.code}")
+                }
+                parseProbeResponse(resp, isRangeGet = false, fallbackHeaders = headers)
+                    .copy(supportsRanges = false)
+            }
+        }
+
+        throw IOException("Server returned HTTP $rangeProbeCode")
     }
 
     private fun parseProbeResponse(
@@ -944,13 +1064,61 @@ class SegmentedDownloadEngine(
         return contentType == "text/html" || contentType == "application/xhtml+xml"
     }
 
-    private fun Request.Builder.applyCapturedHeaders(headers: DownloadRequestHeaders): Request.Builder {
-        val ua = headers.userAgent?.takeIf { it.isNotBlank() }
-            ?: "QuantumDownloader/${com.example.BuildConfig.VERSION_NAME}"
-        header("User-Agent", ua)
+    private fun Request.Builder.applyCapturedHeaders(
+        targetUrl: String,
+        headers: DownloadRequestHeaders
+    ): Request.Builder {
+        val cleanedUa = cleanMobileChromeUa(headers.userAgent)
+        header("User-Agent", cleanedUa)
+        header("Accept", "*/*")
+
+        val host = runCatching { Uri.parse(targetUrl).host.orEmpty().lowercase() }.getOrDefault("")
+        val isInstagramCdn = host.contains("cdninstagram.com") ||
+            host.contains("fbcdn.net") ||
+            host.contains("instagram.com")
+        val isTikTokCdn = host.contains("tiktok.com") ||
+            host.contains("tiktokcdn.com") ||
+            host.contains("byteoversea.com") ||
+            host.contains("ibytedtos.com") ||
+            host.contains("musical.ly")
+        val isFacebookCdn = host.contains("facebook.com") && !isInstagramCdn
+
+        val resolvedReferer = when {
+            isInstagramCdn -> headers.referer
+                ?.takeIf { it.isNotBlank() && !it.contains("/embed/", ignoreCase = true) }
+                ?: InstagramDirectExtractor.INSTAGRAM_REFERER
+            isTikTokCdn -> headers.referer?.takeIf { it.isNotBlank() } ?: "https://www.tiktok.com/"
+            isFacebookCdn -> headers.referer?.takeIf { it.isNotBlank() } ?: "https://www.facebook.com/"
+            else -> headers.referer?.takeIf { it.isNotBlank() }
+        }
+        val resolvedOrigin = when {
+            isInstagramCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: InstagramDirectExtractor.INSTAGRAM_ORIGIN
+            isTikTokCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: "https://www.tiktok.com"
+            isFacebookCdn -> headers.origin?.takeIf { it.isNotBlank() } ?: "https://www.facebook.com"
+            else -> headers.origin?.takeIf { it.isNotBlank() }
+        }
+
         headers.cookie?.takeIf { it.isNotBlank() }?.let { header("Cookie", it) }
-        headers.referer?.takeIf { it.isNotBlank() }?.let { header("Referer", it) }
+        resolvedReferer?.let { header("Referer", it) }
+        resolvedOrigin?.let { header("Origin", it) }
         return this
+    }
+
+    private fun cleanMobileChromeUa(rawUa: String?): String {
+        val candidate = rawUa?.trim().orEmpty()
+        if (candidate.isBlank() || !candidate.contains("Chrome/", ignoreCase = true)) {
+            return InstagramDirectExtractor.CHROME_USER_AGENT
+        }
+        var cleaned = candidate
+            .replace("; wv", "", ignoreCase = true)
+            .replace(";wv", "", ignoreCase = true)
+            .replace(Regex("\\s*Version/\\d+(?:\\.\\d+)*"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (!cleaned.contains("Mobile", ignoreCase = true)) {
+            cleaned = InstagramDirectExtractor.CHROME_USER_AGENT
+        }
+        return cleaned
     }
 
     private fun mergeSegmentsToDownloads(

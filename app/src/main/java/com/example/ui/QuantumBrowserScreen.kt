@@ -109,9 +109,12 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
+import com.example.ui.theme.QuantumCoral
 import com.example.ui.theme.QuantumObsidian
 import com.example.ui.theme.QuantumObsidianDeep
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -478,15 +481,15 @@ fun QuantumBrowserScreen(
                     ),
                     keyboardActions = KeyboardActions(onGo = { navigateToInput() }),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = QuantumObsidianDeep,
-                        unfocusedContainerColor = QuantumObsidianDeep,
-                        focusedBorderColor = ElectricViolet,
+                        focusedContainerColor = QuantumSurfaceElevated,
+                        unfocusedContainerColor = QuantumSurfaceElevated,
+                        focusedBorderColor = QuantumBorderGlow,
                         unfocusedBorderColor = QuantumBorder,
                         focusedTextColor = QuantumTextPrimary,
                         unfocusedTextColor = QuantumTextPrimary,
-                        cursorColor = NeonCyan
+                        cursorColor = ElectricVioletSoft
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("browser_address_bar")
@@ -598,11 +601,11 @@ fun QuantumBrowserScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(50))
-                                .background(ElectricViolet.copy(alpha = 0.24f))
-                                .border(1.dp, ElectricVioletSoft.copy(alpha = 0.7f), RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ElectricViolet.copy(alpha = 0.2f))
+                                .border(1.dp, ElectricVioletSoft.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
                                 .clickable { onGrabVideo(currentUrl) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
                                 .testTag("browser_grab_video_button")
                         ) {
                             Icon(
@@ -631,15 +634,15 @@ fun QuantumBrowserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(999.dp))
                             .background(
-                                if (adShieldEnabled) NeonCyan.copy(alpha = 0.14f)
-                                else QuantumObsidianDeep
+                                if (adShieldEnabled) QuantumSurfaceElevated
+                                else QuantumObsidian
                             )
                             .border(
                                 width = 1.dp,
-                                color = if (adShieldEnabled) NeonCyan.copy(alpha = 0.5f) else QuantumBorder,
-                                shape = RoundedCornerShape(50)
+                                color = if (adShieldEnabled) QuantumBorderGlow else QuantumBorder,
+                                shape = RoundedCornerShape(999.dp)
                             )
                             .clickable {
                                 val next = !adShieldEnabled
@@ -653,7 +656,7 @@ fun QuantumBrowserScreen(
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                             .testTag("browser_ad_shield_toggle")
                     ) {
                         Icon(
@@ -672,9 +675,10 @@ fun QuantumBrowserScreen(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 9.sp
+                                fontSize = 9.sp,
+                                fontFeatureSettings = "tnum"
                             ),
-                            color = shieldAccent,
+                            color = if (adShieldEnabled) QuantumTextPrimary else QuantumTextMuted,
                             maxLines = 1
                         )
                     }
@@ -683,10 +687,10 @@ fun QuantumBrowserScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(NeonEmerald.copy(alpha = 0.12f))
-                            .border(1.dp, NeonEmerald.copy(alpha = 0.4f), RoundedCornerShape(50))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(QuantumSurfaceElevated)
+                            .border(1.dp, QuantumBorder, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Shield,
@@ -702,7 +706,7 @@ fun QuantumBrowserScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 9.sp
                             ),
-                            color = NeonEmerald,
+                            color = QuantumTextSecondary,
                             maxLines = 1
                         )
                     }
@@ -718,12 +722,12 @@ fun QuantumBrowserScreen(
         ) {
             LinearProgressIndicator(
                 progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
-                color = NeonCyan,
+                color = ElectricVioletSoft,
                 trackColor = QuantumBorder,
                 strokeCap = StrokeCap.Square,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
+                    .height(2.5.dp)
                     .testTag("browser_loading_bar")
             )
         }
@@ -1217,10 +1221,10 @@ private fun BlockedRedirectPill(
         modifier = Modifier
             .fillMaxWidth()
             .widthIn(max = 520.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(QuantumSurface.copy(alpha = 0.96f))
-            .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(QuantumSurfaceElevated.copy(alpha = 0.96f))
+            .border(1.dp, QuantumBorderGlow, RoundedCornerShape(999.dp))
+            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
             .testTag("blocked_redirect_pill"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -1316,25 +1320,25 @@ private fun BrowserDarkErrorOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(QuantumSurface)
-                .border(1.dp, Color(0xFFFF5252).copy(alpha = 0.4f), RoundedCornerShape(22.dp))
+                .border(1.dp, QuantumBorderGlow, RoundedCornerShape(18.dp))
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 modifier = Modifier
-                    .size(58.dp)
+                    .size(56.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFFF5252).copy(alpha = 0.14f))
-                    .border(1.dp, Color(0xFFFF5252).copy(alpha = 0.45f), CircleShape),
+                    .background(QuantumCoral.copy(alpha = 0.14f))
+                    .border(1.dp, QuantumCoral.copy(alpha = 0.35f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.WifiOff,
                     contentDescription = null,
-                    tint = Color(0xFFFF6E6E),
-                    modifier = Modifier.size(28.dp)
+                    tint = QuantumCoral,
+                    modifier = Modifier.size(26.dp)
                 )
             }
 
@@ -1351,10 +1355,10 @@ private fun BrowserDarkErrorOverlay(
 
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFFFF5252).copy(alpha = 0.14f))
-                    .border(1.dp, Color(0xFFFF5252).copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(QuantumCoral.copy(alpha = 0.12f))
+                    .border(1.dp, QuantumCoral.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = error.errorCode,
@@ -1363,7 +1367,7 @@ private fun BrowserDarkErrorOverlay(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp
                     ),
-                    color = Color(0xFFFF8A80)
+                    color = QuantumCoral
                 )
             }
 
@@ -1381,9 +1385,9 @@ private fun BrowserDarkErrorOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(QuantumObsidian)
-                        .border(1.dp, QuantumBorder, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(QuantumSurfaceElevated)
+                        .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
@@ -1409,7 +1413,7 @@ private fun BrowserDarkErrorOverlay(
             ) {
                 OutlinedButton(
                     onClick = onGoBack,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, QuantumBorder),
                     modifier = Modifier
                         .weight(1f)
@@ -1431,7 +1435,7 @@ private fun BrowserDarkErrorOverlay(
                 }
                 Button(
                     onClick = onRetry,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ElectricViolet,
                         contentColor = QuantumTextPrimary

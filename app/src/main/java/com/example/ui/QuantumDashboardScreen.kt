@@ -110,9 +110,11 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
 import com.example.ui.theme.QuantumObsidian
 import com.example.ui.theme.QuantumObsidianDeep
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -180,10 +182,12 @@ fun QuantumDashboardScreen(
             SnackbarHost(hostState = snackbarHostState) { data ->
                 Snackbar(
                     snackbarData = data,
-                    containerColor = Color(0xFF1E2638),
+                    containerColor = QuantumSurfaceElevated,
                     contentColor = QuantumTextPrimary,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .border(1.dp, QuantumBorderGlow, RoundedCornerShape(12.dp))
                 )
             }
         },
@@ -211,32 +215,15 @@ fun QuantumDashboardScreen(
                     .alpha(if (downloadsVisible) 1f else 0f)
                     .drawBehind {
                         drawRect(color = QuantumObsidian)
+                        // Whisper-soft top zenith tint for subtle OLED depth without rainbow glow
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(ElectricViolet.copy(alpha = 0.14f), Color.Transparent),
-                                center = Offset(size.width * 0.5f, size.height * 0.08f),
-                                radius = size.width * 0.85f
+                                colors = listOf(ElectricViolet.copy(alpha = 0.06f), Color.Transparent),
+                                center = Offset(size.width * 0.5f, 0f),
+                                radius = size.width * 0.9f
                             ),
-                            radius = size.width * 0.85f,
-                            center = Offset(size.width * 0.5f, size.height * 0.08f)
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(NeonCyan.copy(alpha = 0.08f), Color.Transparent),
-                                center = Offset(size.width * 0.05f, size.height * 0.45f),
-                                radius = size.width * 0.6f
-                            ),
-                            radius = size.width * 0.6f,
-                            center = Offset(size.width * 0.05f, size.height * 0.45f)
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(NeonEmerald.copy(alpha = 0.06f), Color.Transparent),
-                                center = Offset(size.width * 0.95f, size.height * 0.52f),
-                                radius = size.width * 0.55f
-                            ),
-                            radius = size.width * 0.55f,
-                            center = Offset(size.width * 0.95f, size.height * 0.52f)
+                            radius = size.width * 0.9f,
+                            center = Offset(size.width * 0.5f, 0f)
                         )
                     }
             ) {
@@ -495,7 +482,7 @@ private fun QuantumBottomNavBar(
                 .background(QuantumBorder)
         )
         NavigationBar(
-            containerColor = QuantumSurface,
+            containerColor = QuantumObsidian,
             contentColor = QuantumTextPrimary,
             tonalElevation = 0.dp
         ) {
@@ -507,14 +494,15 @@ private fun QuantumBottomNavBar(
                         BadgedBox(
                             badge = {
                                 Badge(
-                                    containerColor = NeonEmerald,
-                                    contentColor = QuantumObsidianDeep
+                                    containerColor = ElectricViolet,
+                                    contentColor = QuantumTextPrimary
                                 ) {
                                     Text(
                                         text = activeDownloadCount.toString(),
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontFamily = JetBrainsMonoFontFamily,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
                                         )
                                     )
                                 }
@@ -539,11 +527,11 @@ private fun QuantumBottomNavBar(
                     )
                 },
                 colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = ElectricVioletSoft,
-                    selectedTextColor = ElectricVioletSoft,
-                    indicatorColor = ElectricViolet.copy(alpha = 0.22f),
-                    unselectedIconColor = QuantumTextSecondary,
-                    unselectedTextColor = QuantumTextSecondary
+                    selectedIconColor = QuantumTextPrimary,
+                    selectedTextColor = QuantumTextPrimary,
+                    indicatorColor = ElectricViolet.copy(alpha = 0.24f),
+                    unselectedIconColor = QuantumTextMuted,
+                    unselectedTextColor = QuantumTextMuted
                 ),
                 modifier = Modifier.testTag("nav_tab_downloads")
             )
@@ -564,11 +552,11 @@ private fun QuantumBottomNavBar(
                     )
                 },
                 colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = NeonCyan,
-                    selectedTextColor = NeonCyan,
-                    indicatorColor = NeonCyan.copy(alpha = 0.16f),
-                    unselectedIconColor = QuantumTextSecondary,
-                    unselectedTextColor = QuantumTextSecondary
+                    selectedIconColor = QuantumTextPrimary,
+                    selectedTextColor = QuantumTextPrimary,
+                    indicatorColor = ElectricViolet.copy(alpha = 0.24f),
+                    unselectedIconColor = QuantumTextMuted,
+                    unselectedTextColor = QuantumTextMuted
                 ),
                 modifier = Modifier.testTag("nav_tab_browser")
             )
@@ -659,41 +647,38 @@ private fun QuantumTopBar(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(NeonCyan.copy(alpha = 0.25f), ElectricViolet.copy(alpha = 0.45f))
-                        )
-                    )
-                    .border(1.dp, ElectricViolet.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
+                    .background(QuantumSurfaceElevated)
+                    .border(1.dp, QuantumBorderGlow, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Bolt,
                     contentDescription = null,
-                    tint = QuantumTextPrimary,
-                    modifier = Modifier.size(22.dp)
+                    tint = ElectricVioletSoft,
+                    modifier = Modifier.size(20.dp)
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
             Column {
                 Text(
-                    text = "QUANTUM",
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        letterSpacing = 1.6.sp,
+                    text = "Quantum",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        letterSpacing = (-0.2).sp,
                         fontWeight = FontWeight.Bold
                     ),
                     color = QuantumTextPrimary
                 )
                 Text(
-                    text = "MULTI-THREADED • v${BuildConfig.VERSION_NAME}",
+                    text = "v${BuildConfig.VERSION_NAME} • Multi-thread",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 9.5.sp,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.2.sp,
+                        fontFeatureSettings = "tnum"
                     ),
-                    color = NeonCyan
+                    color = QuantumTextMuted
                 )
             }
         }
@@ -706,7 +691,7 @@ private fun QuantumTopBar(
                 Icon(
                     imageVector = Icons.Outlined.Info,
                     contentDescription = stringResource(R.string.cd_about_developer),
-                    tint = NeonCyan,
+                    tint = QuantumTextSecondary,
                     modifier = Modifier.size(21.dp)
                 )
             }
@@ -857,7 +842,7 @@ private fun TelemetrySection(
             DownloadModePill(
                 icon = Icons.Rounded.Filter1,
                 label = "Focus Queue",
-                accent = NeonEmerald,
+                accent = ElectricVioletSoft,
                 selected = !isTurbo,
                 onClick = { onDownloadModeChange(DownloadMode.FOCUS_QUEUE) },
                 testTag = "dashboard_mode_focus",
@@ -873,28 +858,10 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
         modifier = Modifier
             .fillMaxWidth()
             .wrapContentHeight()
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(
-                        QuantumSurface,
-                        ElectricViolet.copy(alpha = 0.14f),
-                        QuantumSurface
-                    )
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        NeonCyan.copy(alpha = 0.45f),
-                        ElectricVioletSoft.copy(alpha = 0.55f),
-                        NeonEmerald.copy(alpha = 0.45f)
-                    )
-                ),
-                shape = RoundedCornerShape(14.dp)
-            )
-            .padding(horizontal = 14.dp, vertical = 13.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(QuantumSurface)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag("lifetime_data_counter_pill"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -905,19 +872,20 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(ElectricViolet.copy(alpha = 0.2f)),
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(QuantumSurfaceElevated)
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DataUsage,
                     contentDescription = null,
-                    tint = NeonCyan,
+                    tint = ElectricVioletSoft,
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.wrapContentHeight()) {
                 Text(
                     text = "TOTAL DOWNLOADED",
@@ -925,21 +893,22 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 9.5.sp,
                         lineHeight = 13.sp,
-                        letterSpacing = 0.9.sp
+                        letterSpacing = 0.8.sp
                     ),
                     color = QuantumTextMuted
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = "Wi-Fi ${usage.formattedWifi}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.5.sp,
-                            lineHeight = 13.sp
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            fontFeatureSettings = "tnum"
                         ),
                         color = NeonCyan,
                         maxLines = 1
@@ -948,8 +917,9 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
                         text = "Mobile ${usage.formattedMobile}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.5.sp,
-                            lineHeight = 13.sp
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            fontFeatureSettings = "tnum"
                         ),
                         color = NeonEmerald,
                         maxLines = 1
@@ -963,7 +933,8 @@ private fun LifetimeDataCounterPill(usage: LifetimeDataUsage) {
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp,
-                lineHeight = 20.sp
+                lineHeight = 20.sp,
+                fontFeatureSettings = "tnum"
             ),
             color = QuantumTextPrimary,
             maxLines = 1,
@@ -985,12 +956,12 @@ private fun DownloadModePill(
     Row(
         modifier = modifier
             .height(48.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (selected) accent.copy(alpha = 0.16f) else Color.Transparent)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) QuantumSurfaceElevated else Color.Transparent)
             .border(
                 width = if (selected) 1.dp else 0.dp,
-                color = if (selected) accent.copy(alpha = 0.55f) else Color.Transparent,
-                shape = RoundedCornerShape(11.dp)
+                color = if (selected) QuantumBorderGlow else Color.Transparent,
+                shape = RoundedCornerShape(10.dp)
             )
             .clickable(onClick = onClick)
             .testTag(testTag),
@@ -1027,10 +998,10 @@ private fun UrlInputCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(QuantumSurface)
-            .border(1.dp, QuantumBorder, RoundedCornerShape(20.dp))
-            .padding(14.dp)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
+            .padding(16.dp)
     ) {
         OutlinedTextField(
             value = url,
@@ -1070,22 +1041,22 @@ private fun UrlInputCard(
                         Icon(
                             imageVector = Icons.Rounded.ContentPaste,
                             contentDescription = stringResource(R.string.cd_paste_url),
-                            tint = NeonCyan,
+                            tint = ElectricVioletSoft,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
             },
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = QuantumObsidianDeep,
+                focusedContainerColor = QuantumSurfaceElevated,
                 unfocusedContainerColor = QuantumObsidianDeep,
                 focusedBorderColor = ElectricViolet,
                 unfocusedBorderColor = QuantumBorder,
                 focusedTextColor = QuantumTextPrimary,
                 unfocusedTextColor = QuantumTextPrimary,
-                cursorColor = NeonCyan
+                cursorColor = ElectricVioletSoft
             ),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("url_input_field")
@@ -1095,20 +1066,20 @@ private fun UrlInputCard(
 
         Button(
             onClick = onStart,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (detectedBatchCount > 1) NeonCyan else ElectricViolet,
-                contentColor = if (detectedBatchCount > 1) QuantumObsidianDeep else QuantumTextPrimary
+                containerColor = ElectricViolet,
+                contentColor = QuantumTextPrimary
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .height(48.dp)
                 .testTag("start_download_button")
         ) {
             Icon(
                 imageVector = Icons.Rounded.Download,
                 contentDescription = stringResource(R.string.cd_start_download),
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(19.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
@@ -1118,8 +1089,9 @@ private fun UrlInputCard(
                     "Quantum Download"
                 },
                 style = MaterialTheme.typography.titleSmall.copy(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
                 )
             )
         }
@@ -1147,14 +1119,14 @@ private fun CategoryFilterChipsRow(
             val isSelected = selected == category
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
+                    .clip(RoundedCornerShape(999.dp))
                     .background(
-                        if (isSelected) NeonCyan.copy(alpha = 0.2f) else QuantumSurface
+                        if (isSelected) ElectricViolet.copy(alpha = 0.2f) else QuantumSurface
                     )
                     .border(
                         1.dp,
-                        if (isSelected) NeonCyan else QuantumBorder,
-                        RoundedCornerShape(50)
+                        if (isSelected) ElectricViolet.copy(alpha = 0.55f) else QuantumBorder,
+                        RoundedCornerShape(999.dp)
                     )
                     .clickable { onSelect(category) }
                     .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -1166,9 +1138,10 @@ private fun CategoryFilterChipsRow(
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 10.5.sp
+                        fontSize = 10.5.sp,
+                        fontFeatureSettings = "tnum"
                     ),
-                    color = if (isSelected) NeonCyan else QuantumTextSecondary,
+                    color = if (isSelected) ElectricVioletSoft else QuantumTextSecondary,
                     maxLines = 1
                 )
             }
@@ -1186,9 +1159,9 @@ private fun ClipboardDetectBanner(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF161D2B))
-            .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .background(QuantumSurfaceElevated)
+            .border(1.dp, QuantumBorderGlow, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("clipboard_detect_banner"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -1202,18 +1175,18 @@ private fun ClipboardDetectBanner(
             Box(
                 modifier = Modifier
                     .size(32.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(NeonCyan.copy(alpha = 0.16f)),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ElectricViolet.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Link,
                     contentDescription = null,
-                    tint = NeonCyan,
+                    tint = ElectricVioletSoft,
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column {
                 Text(
                     text = "Link detected",
@@ -1221,7 +1194,7 @@ private fun ClipboardDetectBanner(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 9.5.sp
                     ),
-                    color = NeonCyan
+                    color = ElectricVioletSoft
                 )
                 Text(
                     text = domain,
@@ -1241,8 +1214,8 @@ private fun ClipboardDetectBanner(
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = NeonEmerald,
-                    contentColor = QuantumObsidianDeep
+                    containerColor = ElectricViolet,
+                    contentColor = QuantumTextPrimary
                 ),
                 modifier = Modifier
                     .height(36.dp)
@@ -1296,14 +1269,14 @@ private fun FilterTabBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(
-                        if (isSelected) ElectricViolet.copy(alpha = 0.24f) else Color.Transparent
+                        if (isSelected) QuantumSurfaceElevated else Color.Transparent
                     )
                     .border(
                         width = if (isSelected) 1.dp else 0.dp,
-                        color = if (isSelected) ElectricViolet.copy(alpha = 0.65f) else Color.Transparent,
-                        shape = RoundedCornerShape(11.dp)
+                        color = if (isSelected) QuantumBorderGlow else Color.Transparent,
+                        shape = RoundedCornerShape(10.dp)
                     )
                     .clickable { onSelect(filter) }
                     .testTag("filter_tab_${filter.name.lowercase()}"),
@@ -1311,8 +1284,11 @@ private fun FilterTabBar(
             ) {
                 Text(
                     text = "${filter.label} ($count)",
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                    color = if (isSelected) ElectricVioletSoft else QuantumTextSecondary,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 12.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = if (isSelected) QuantumTextPrimary else QuantumTextMuted,
                     maxLines = 1
                 )
             }
@@ -1325,9 +1301,9 @@ private fun EmptyDownloadsState(filter: DownloadFilter) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(QuantumSurface.copy(alpha = 0.7f))
-            .border(1.dp, QuantumBorder, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(QuantumSurface)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
             .padding(vertical = 36.dp, horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

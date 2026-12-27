@@ -56,7 +56,10 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
+import com.example.ui.theme.QuantumObsidianDeep
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -105,10 +108,10 @@ fun QuantumSpeedGauge(
 
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.14f,
-        targetValue = if (totalSpeedBps > 0L) 0.42f else 0.18f,
+        initialValue = 0.04f,
+        targetValue = if (totalSpeedBps > 0L) 0.14f else 0.06f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
+            animation = tween(1600, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "gauge_glow"
@@ -117,16 +120,9 @@ fun QuantumSpeedGauge(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        QuantumSurface.copy(alpha = 0.96f),
-                        Color(0xFF0F141D).copy(alpha = 0.98f)
-                    )
-                )
-            )
-            .border(1.dp, QuantumBorder, RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(QuantumSurface)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
             .padding(horizontal = 20.dp, vertical = 18.dp)
     ) {
         Column(
@@ -142,26 +138,23 @@ fun QuantumSpeedGauge(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (isAggregating) ElectricViolet.copy(alpha = 0.18f)
-                            else Color(0xFF1D2535)
-                        )
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(QuantumSurfaceElevated)
                         .border(
                             1.dp,
-                            if (isAggregating) ElectricViolet.copy(alpha = 0.55f) else QuantumBorder,
-                            RoundedCornerShape(50)
+                            if (isAggregating) ElectricViolet.copy(alpha = 0.45f) else QuantumBorder,
+                            RoundedCornerShape(999.dp)
                         )
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(
                                 when {
                                     isAggregating -> NeonEmerald
-                                    totalSpeedBps > 0L -> NeonCyan
+                                    totalSpeedBps > 0L -> ElectricVioletSoft
                                     else -> QuantumTextMuted
                                 }
                             )
@@ -170,15 +163,15 @@ fun QuantumSpeedGauge(
                     Text(
                         text = when {
                             isAggregating -> "DUAL-LINK ACTIVE"
-                            activeThreads > 0 -> "UNCAPPED ENGINE"
-                            else -> "ENGINE STANDBY"
+                            activeThreads > 0 -> "ACTIVE ENGINE"
+                            else -> "STANDBY"
                         },
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp
+                            letterSpacing = 0.6.sp
                         ),
-                        color = if (isAggregating) ElectricVioletSoft else QuantumTextSecondary
+                        color = if (isAggregating) QuantumTextPrimary else QuantumTextSecondary
                     )
                 }
 
@@ -186,16 +179,17 @@ fun QuantumSpeedGauge(
                     Icon(
                         imageVector = Icons.Rounded.Speed,
                         contentDescription = null,
-                        tint = if (peakSpeedBps > 0L) NeonCyan else QuantumTextMuted,
+                        tint = if (peakSpeedBps > 0L) ElectricVioletSoft else QuantumTextMuted,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "PEAK ${FormatUtils.formatSpeedMBps(peakSpeedBps)} MB/s",
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (peakSpeedBps > 0L) FontWeight.SemiBold else FontWeight.Medium
+                            fontWeight = if (peakSpeedBps > 0L) FontWeight.SemiBold else FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
                         ),
-                        color = if (peakSpeedBps > 0L) NeonCyan else QuantumTextSecondary
+                        color = if (peakSpeedBps > 0L) QuantumTextPrimary else QuantumTextSecondary
                     )
                 }
             }
@@ -223,18 +217,17 @@ fun QuantumSpeedGauge(
                     val outerStroke = 14.dp.toPx()
                     val innerStroke = 5.dp.toPx()
 
-                    // Ambient electric violet radial halo
+                    // Subtle whisper-soft indigo radial depth behind dial
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
                                 ElectricViolet.copy(alpha = glowAlpha),
-                                NeonCyan.copy(alpha = glowAlpha * 0.25f),
                                 Color.Transparent
                             ),
                             center = center,
-                            radius = radius * 1.15f
+                            radius = radius * 1.05f
                         ),
-                        radius = radius * 1.15f,
+                        radius = radius * 1.05f,
                         center = center
                     )
 
@@ -246,7 +239,7 @@ fun QuantumSpeedGauge(
                         val angleRad = Math.toRadians(angleDeg.toDouble())
                         val isMajor = i % 4 == 0
                         val innerR = radius + 12.dp.toPx()
-                        val outerR = innerR + if (isMajor) 7.dp.toPx() else 3.5.dp.toPx()
+                        val outerR = innerR + if (isMajor) 6.dp.toPx() else 3.dp.toPx()
                         val p1 = Offset(
                             center.x + (innerR * cos(angleRad)).toFloat(),
                             center.y + (innerR * sin(angleRad)).toFloat()
@@ -256,22 +249,22 @@ fun QuantumSpeedGauge(
                             center.y + (outerR * sin(angleRad)).toFloat()
                         )
                         val tickColor = if (frac <= animatedTotal && animatedTotal > 0.01f) {
-                            ElectricVioletSoft.copy(alpha = 0.85f)
+                            ElectricVioletSoft.copy(alpha = 0.75f)
                         } else {
-                            Color(0xFF28344B)
+                            Color.White.copy(alpha = 0.1f)
                         }
                         drawLine(
                             color = tickColor,
                             start = p1,
                             end = p2,
-                            strokeWidth = if (isMajor) 2.dp.toPx() else 1.2.dp.toPx(),
+                            strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
                             cap = StrokeCap.Round
                         )
                     }
 
                     // Outer combined speed track
                     drawArc(
-                        color = Color(0xFF1E2636),
+                        color = Color(0xFF171A23),
                         startAngle = startAngle,
                         sweepAngle = sweepTotal,
                         useCenter = false,
@@ -280,21 +273,20 @@ fun QuantumSpeedGauge(
                         style = Stroke(width = outerStroke, cap = StrokeCap.Round)
                     )
 
-                    // Outer combined speed active gradient arc
+                    // Outer combined speed active Electric Indigo arc
                     if (animatedTotal > 0.005f) {
-                        // Subtle glow under arc
                         drawArc(
-                            color = ElectricViolet.copy(alpha = 0.28f),
+                            color = ElectricViolet.copy(alpha = 0.18f),
                             startAngle = startAngle,
                             sweepAngle = sweepTotal * animatedTotal,
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
-                            style = Stroke(width = outerStroke + 10.dp.toPx(), cap = StrokeCap.Round)
+                            style = Stroke(width = outerStroke + 6.dp.toPx(), cap = StrokeCap.Round)
                         )
                         drawArc(
                             brush = Brush.sweepGradient(
-                                colors = listOf(NeonCyan, ElectricViolet, NeonEmerald, NeonCyan),
+                                colors = listOf(ElectricViolet, ElectricVioletSoft, ElectricViolet),
                                 center = center
                             ),
                             startAngle = startAngle,
@@ -398,28 +390,30 @@ fun QuantumSpeedGauge(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1A2233))
-                        .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(QuantumSurfaceElevated)
+                        .border(1.dp, QuantumBorder, RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Bolt,
                         contentDescription = null,
                         tint = if (activeThreads > 0) ElectricVioletSoft else QuantumTextMuted,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "$activeThreads / $maxThreads",
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = QuantumTextPrimary
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "THREADS",
                         style = MaterialTheme.typography.labelSmall,
-                        color = QuantumTextSecondary
+                        color = QuantumTextMuted
                     )
                 }
 
@@ -456,10 +450,10 @@ private fun SpeedSparklineCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF0C1018))
-            .border(1.dp, QuantumBorder, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(QuantumObsidianDeep)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -479,9 +473,10 @@ private fun SpeedSparklineCard(
                 text = "MAX ${FormatUtils.formatSpeedMBps(peakSample)} MB/s",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 9.sp
+                    fontSize = 9.sp,
+                    fontFeatureSettings = "tnum"
                 ),
-                color = ElectricVioletSoft
+                color = QuantumTextSecondary
             )
         }
         Spacer(modifier = Modifier.height(6.dp))

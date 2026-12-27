@@ -485,6 +485,7 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
             headers = DownloadRequestHeaders(
                 userAgent = option.userAgent,
                 referer = option.referer,
+                origin = option.origin,
                 mimeType = "video/mp4"
             )
         )

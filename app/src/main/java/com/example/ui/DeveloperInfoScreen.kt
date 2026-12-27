@@ -75,9 +75,11 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
 import com.example.ui.theme.QuantumObsidian
 import com.example.ui.theme.QuantumObsidianDeep
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -137,30 +139,12 @@ fun DeveloperInfoScreen(
                 drawRect(color = QuantumObsidian)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(ElectricViolet.copy(alpha = 0.16f), Color.Transparent),
-                        center = Offset(size.width * 0.85f, size.height * 0.08f),
-                        radius = size.width * 0.8f
+                        colors = listOf(ElectricViolet.copy(alpha = 0.06f), Color.Transparent),
+                        center = Offset(size.width * 0.5f, 0f),
+                        radius = size.width * 0.85f
                     ),
-                    radius = size.width * 0.8f,
-                    center = Offset(size.width * 0.85f, size.height * 0.08f)
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(NeonCyan.copy(alpha = 0.10f), Color.Transparent),
-                        center = Offset(size.width * 0.1f, size.height * 0.35f),
-                        radius = size.width * 0.65f
-                    ),
-                    radius = size.width * 0.65f,
-                    center = Offset(size.width * 0.1f, size.height * 0.35f)
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(NeonEmerald.copy(alpha = 0.06f), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.88f),
-                        radius = size.width * 0.7f
-                    ),
-                    radius = size.width * 0.7f,
-                    center = Offset(size.width * 0.5f, size.height * 0.88f)
+                    radius = size.width * 0.85f,
+                    center = Offset(size.width * 0.5f, 0f)
                 )
             }
             .testTag("developer_info_screen")
@@ -236,23 +220,9 @@ fun DeveloperInfoScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(Color(0xFF171E2C), QuantumSurface)
-                            )
-                        )
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    NeonCyan.copy(alpha = 0.55f),
-                                    ElectricViolet.copy(alpha = 0.55f),
-                                    NeonEmerald.copy(alpha = 0.45f)
-                                )
-                            ),
-                            shape = RoundedCornerShape(24.dp)
-                        )
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(QuantumSurface)
+                        .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
                         .padding(18.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -260,33 +230,20 @@ fun DeveloperInfoScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Neon Monogram Avatar Badge
+                            // Clean Monogram Avatar Badge
                             Box(
                                 modifier = Modifier
-                                    .size(62.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(
-                                        brush = Brush.linearGradient(
-                                            colors = listOf(
-                                                NeonCyan.copy(alpha = 0.25f),
-                                                ElectricViolet.copy(alpha = 0.38f)
-                                            )
-                                        )
-                                    )
-                                    .border(
-                                        width = 1.5.dp,
-                                        brush = Brush.linearGradient(
-                                            colors = listOf(NeonCyan, ElectricVioletSoft, NeonEmerald)
-                                        ),
-                                        shape = RoundedCornerShape(18.dp)
-                                    ),
+                                    .size(58.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(QuantumSurfaceElevated)
+                                    .border(1.dp, ElectricViolet.copy(alpha = 0.4f), RoundedCornerShape(16.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "JM",
                                     style = MaterialTheme.typography.headlineSmall.copy(
                                         fontWeight = FontWeight.Bold,
-                                        letterSpacing = 1.sp
+                                        letterSpacing = 0.5.sp
                                     ),
                                     color = QuantumTextPrimary
                                 )
@@ -402,18 +359,18 @@ fun DeveloperInfoScreen(
                         RESEARCH_INTERESTS.forEach { tag ->
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(tag.accent.copy(alpha = 0.12f))
-                                    .border(1.dp, tag.accent.copy(alpha = 0.42f), RoundedCornerShape(50))
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(QuantumSurfaceElevated)
+                                    .border(1.dp, QuantumBorder, RoundedCornerShape(999.dp))
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = tag.label,
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Medium,
                                         fontSize = 11.sp
                                     ),
-                                    color = tag.accent
+                                    color = QuantumTextSecondary
                                 )
                             }
                         }
@@ -754,9 +711,9 @@ private fun ProfileLinkRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(QuantumObsidianDeep)
-            .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(QuantumSurfaceElevated)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp)
             .testTag(testTag),
@@ -773,14 +730,15 @@ private fun ProfileLinkRow(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.15f)),
+                    .background(QuantumSurface)
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = accent,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))

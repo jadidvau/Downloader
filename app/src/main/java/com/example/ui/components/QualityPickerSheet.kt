@@ -67,8 +67,11 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
+import com.example.ui.theme.QuantumCoral
 import com.example.ui.theme.QuantumObsidian
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -120,8 +123,8 @@ fun QualityPickerSheet(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(ElectricViolet.copy(alpha = 0.2f))
-                            .border(1.dp, ElectricViolet.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
+                            .background(ElectricViolet.copy(alpha = 0.16f))
+                            .border(1.dp, QuantumBorderGlow, RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -235,7 +238,7 @@ private fun ErrorSection(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(QuantumObsidian)
-            .border(1.dp, Color(0xFFFF5252).copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .border(1.dp, QuantumBorderGlow, RoundedCornerShape(18.dp))
             .padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -243,13 +246,13 @@ private fun ErrorSection(
             modifier = Modifier
                 .size(46.dp)
                 .clip(CircleShape)
-                .background(Color(0xFFFF5252).copy(alpha = 0.14f)),
+                .background(QuantumCoral.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Rounded.ErrorOutline,
                 contentDescription = null,
-                tint = Color(0xFFFF6E6E),
+                tint = QuantumCoral,
                 modifier = Modifier.size(26.dp)
             )
         }
@@ -268,10 +271,10 @@ private fun ErrorSection(
         Spacer(modifier = Modifier.height(16.dp))
         Button(
             onClick = onOpenInBrowser,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = NeonCyan,
-                contentColor = Color(0xFF07090D)
+                containerColor = ElectricViolet,
+                contentColor = QuantumTextPrimary
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -289,7 +292,7 @@ private fun ErrorSection(
         Spacer(modifier = Modifier.height(8.dp))
         OutlinedButton(
             onClick = onDismiss,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
@@ -317,15 +320,8 @@ private fun ReadySection(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        QuantumObsidian,
-                        ElectricViolet.copy(alpha = 0.14f)
-                    )
-                )
-            )
-            .border(1.dp, ElectricViolet.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .background(QuantumObsidian)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
             .padding(14.dp)
     ) {
         Row(
@@ -334,9 +330,9 @@ private fun ReadySection(
         ) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(NeonCyan.copy(alpha = 0.16f))
-                    .border(1.dp, NeonCyan.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(QuantumSurfaceElevated)
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(999.dp))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
@@ -353,10 +349,10 @@ private fun ReadySection(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(ElectricViolet.copy(alpha = 0.24f))
-                        .border(1.dp, ElectricVioletSoft.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ElectricViolet.copy(alpha = 0.16f))
+                        .border(1.dp, QuantumBorderGlow, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlaylistPlay,
@@ -429,12 +425,12 @@ private fun ReadySection(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) accent.copy(alpha = 0.2f) else QuantumObsidian)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) accent.copy(alpha = 0.14f) else QuantumSurfaceElevated)
                         .border(
                             1.dp,
-                            if (isSelected) accent else QuantumBorder,
-                            RoundedCornerShape(10.dp)
+                            if (isSelected) accent.copy(alpha = 0.55f) else QuantumBorder,
+                            RoundedCornerShape(12.dp)
                         )
                         .clickable { selectedPlaylistQuality = opt }
                         .padding(vertical = 8.dp),
@@ -461,7 +457,7 @@ private fun ReadySection(
         Button(
             onClick = { onSelectPlaylist(chosenQuality, chosenEntries) },
             enabled = chosenEntries.isNotEmpty(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = ElectricViolet,
                 contentColor = QuantumTextPrimary
@@ -598,18 +594,14 @@ private fun QualityOptionRow(
         option.height >= 1080 -> NeonCyan
         else -> QuantumTextSecondary
     }
-    val borderColor = if (option.isAudioOnly || option.height >= 1080) {
-        accent.copy(alpha = 0.45f)
-    } else {
-        QuantumBorder
-    }
+    val borderColor = QuantumBorder
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(QuantumObsidian)
-            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("quality_option_${option.id}"),
@@ -623,9 +615,9 @@ private fun QualityOptionRow(
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(accent.copy(alpha = 0.14f))
-                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(11.dp)),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(QuantumSurfaceElevated)
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -651,16 +643,17 @@ private fun QualityOptionRow(
                     )
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(accent.copy(alpha = 0.18f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = option.resolutionBadge,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 9.sp
+                                fontSize = 9.sp,
+                                fontFeatureSettings = "tnum"
                             ),
                             color = accent
                         )
@@ -671,7 +664,8 @@ private fun QualityOptionRow(
                     text = option.detailLine,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = QuantumTextSecondary
                 )

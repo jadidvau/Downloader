@@ -70,8 +70,10 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
 import com.example.ui.theme.QuantumObsidian
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -166,13 +168,15 @@ fun QuantumSettingsSheet(
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(ElectricViolet.copy(alpha = 0.2f))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ElectricViolet.copy(alpha = 0.16f))
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = "${settings.maxThreads}x",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = ElectricVioletSoft
                             )
                         }
@@ -188,7 +192,7 @@ fun QuantumSettingsSheet(
                         colors = SliderDefaults.colors(
                             thumbColor = ElectricVioletSoft,
                             activeTrackColor = ElectricViolet,
-                            inactiveTrackColor = Color(0xFF222C3E)
+                            inactiveTrackColor = QuantumSurfaceElevated
                         )
                     )
                     Row(
@@ -292,7 +296,7 @@ fun QuantumSettingsSheet(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(QuantumObsidian)
-                    .border(1.dp, ElectricViolet.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
                     .padding(14.dp)
             ) {
                 Row(
@@ -329,10 +333,10 @@ fun QuantumSettingsSheet(
                         onCheckedChange = onSchedulerToggle,
                         modifier = Modifier.testTag("settings_scheduler_switch"),
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color(0xFF07090D),
+                            checkedThumbColor = QuantumObsidian,
                             checkedTrackColor = ElectricVioletSoft,
                             uncheckedThumbColor = QuantumTextMuted,
-                            uncheckedTrackColor = Color(0xFF1E2636),
+                            uncheckedTrackColor = QuantumSurfaceElevated,
                             uncheckedBorderColor = QuantumBorder
                         )
                     )
@@ -462,7 +466,7 @@ fun QuantumSettingsSheet(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(QuantumObsidian)
-                    .border(1.dp, NeonCyan.copy(alpha = 0.3f), RoundedCornerShape(18.dp))
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
                     .padding(14.dp)
             ) {
                 Row(
@@ -492,7 +496,8 @@ fun QuantumSettingsSheet(
                         text = lifetimeUsage.formattedTotal,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
                         ),
                         color = QuantumTextPrimary,
                         modifier = Modifier.testTag("settings_lifetime_total")
@@ -506,10 +511,10 @@ fun QuantumSettingsSheet(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(NeonCyan.copy(alpha = 0.1f))
-                            .border(1.dp, NeonCyan.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(QuantumSurfaceElevated)
+                            .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -532,7 +537,8 @@ fun QuantumSettingsSheet(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 10.sp
+                                fontSize = 10.sp,
+                                fontFeatureSettings = "tnum"
                             ),
                             color = NeonCyan
                         )
@@ -540,10 +546,10 @@ fun QuantumSettingsSheet(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(NeonEmerald.copy(alpha = 0.1f))
-                            .border(1.dp, NeonEmerald.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(QuantumSurfaceElevated)
+                            .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -566,7 +572,8 @@ fun QuantumSettingsSheet(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 10.sp
+                                fontSize = 10.sp,
+                                fontFeatureSettings = "tnum"
                             ),
                             color = NeonEmerald
                         )
@@ -580,7 +587,7 @@ fun QuantumSettingsSheet(
             Button(
                 onClick = onCheckForUpdates,
                 enabled = !isChecking,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ElectricViolet,
                     contentColor = QuantumTextPrimary
@@ -615,10 +622,10 @@ fun QuantumSettingsSheet(
             OutlinedButton(
                 onClick = onUpdateVideoEngine,
                 enabled = !isUpdatingVideoEngine,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 border = androidx.compose.foundation.BorderStroke(
                     width = 1.dp,
-                    color = ElectricVioletSoft.copy(alpha = 0.45f)
+                    color = QuantumBorderGlow
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -675,9 +682,9 @@ fun QuantumSettingsSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(QuantumObsidian)
-                    .border(1.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
                     .clickable(onClick = onOpenDeveloperInfo)
                     .padding(horizontal = 14.dp, vertical = 12.dp)
                     .testTag("settings_about_developer_row"),
@@ -692,13 +699,14 @@ fun QuantumSettingsSheet(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(NeonCyan.copy(alpha = 0.14f)),
+                            .background(QuantumSurfaceElevated)
+                            .border(1.dp, QuantumBorder, RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Person,
                             contentDescription = null,
-                            tint = NeonCyan,
+                            tint = QuantumTextPrimary,
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -719,7 +727,7 @@ fun QuantumSettingsSheet(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = NeonCyan
+                    tint = QuantumTextMuted
                 )
             }
         }
@@ -739,12 +747,12 @@ private fun DownloadModeOption(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
-            .background(if (selected) accent.copy(alpha = 0.14f) else QuantumSurface)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) accent.copy(alpha = 0.12f) else QuantumSurfaceElevated)
             .border(
                 width = 1.dp,
-                color = if (selected) accent.copy(alpha = 0.65f) else QuantumBorder,
-                shape = RoundedCornerShape(13.dp)
+                color = if (selected) accent.copy(alpha = 0.45f) else QuantumBorder,
+                shape = RoundedCornerShape(12.dp)
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp)
@@ -786,9 +794,9 @@ private fun SettingsSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(QuantumObsidian)
-            .border(1.dp, QuantumBorder, RoundedCornerShape(16.dp))
+            .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -823,10 +831,10 @@ private fun SettingsSwitchRow(
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(testTag),
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF07090D),
+                checkedThumbColor = QuantumObsidian,
                 checkedTrackColor = accent,
                 uncheckedThumbColor = QuantumTextMuted,
-                uncheckedTrackColor = Color(0xFF1E2636),
+                uncheckedTrackColor = QuantumSurfaceElevated,
                 uncheckedBorderColor = QuantumBorder
             )
         )
@@ -845,8 +853,8 @@ private fun TimeWindowChip(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(QuantumSurface)
-            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            .background(QuantumSurfaceElevated)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp)
             .testTag(testTag)
@@ -874,7 +882,8 @@ private fun TimeWindowChip(
             text = value,
             style = MaterialTheme.typography.titleSmall.copy(
                 fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum"
             ),
             color = QuantumTextPrimary
         )

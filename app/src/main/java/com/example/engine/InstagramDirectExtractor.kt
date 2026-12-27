@@ -22,6 +22,7 @@ data class InstagramDirectResult(
     val title: String,
     val shortcode: String,
     val referer: String,
+    val origin: String,
     val userAgent: String,
     val viaSniffer: Boolean = false
 )
@@ -35,9 +36,11 @@ data class InstagramDirectResult(
  */
 object InstagramDirectExtractor {
 
+    const val INSTAGRAM_ORIGIN = "https://www.instagram.com"
+    const val INSTAGRAM_REFERER = "https://www.instagram.com/"
     const val CHROME_USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private const val SNIFFER_TIMEOUT_MS = 11_000L
 
@@ -132,7 +135,8 @@ object InstagramDirectExtractor {
                 mp4Url = mp4Url,
                 title = title,
                 shortcode = code,
-                referer = embedUrl,
+                referer = INSTAGRAM_REFERER,
+                origin = INSTAGRAM_ORIGIN,
                 userAgent = CHROME_USER_AGENT,
                 viaSniffer = false
             )
@@ -337,7 +341,8 @@ object InstagramDirectExtractor {
                         mp4Url = cleanCandidateUrl(capturedUrl),
                         title = if (isPost) "Instagram_Post_$code" else "Instagram_Reel_$code",
                         shortcode = code,
-                        referer = primaryEmbed,
+                        referer = INSTAGRAM_REFERER,
+                        origin = INSTAGRAM_ORIGIN,
                         userAgent = CHROME_USER_AGENT,
                         viaSniffer = true
                     )

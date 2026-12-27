@@ -76,8 +76,11 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumAmber
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
 import com.example.ui.theme.QuantumCoral
+import com.example.ui.theme.QuantumObsidian
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -99,7 +102,7 @@ fun NetworkInterfaceCard(
 ) {
     val active = available && enabled
     val borderColor by animateColorAsState(
-        targetValue = if (active) accent.copy(alpha = 0.55f) else QuantumBorder,
+        targetValue = if (active) accent.copy(alpha = 0.35f) else QuantumBorder,
         label = "net_border"
     )
     val statusText = when {
@@ -112,16 +115,9 @@ fun NetworkInterfaceCard(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        if (active) accent.copy(alpha = 0.09f) else QuantumSurface,
-                        QuantumSurface
-                    )
-                )
-            )
+            .background(QuantumSurface)
             .border(1.dp, borderColor, RoundedCornerShape(18.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -139,7 +135,7 @@ fun NetworkInterfaceCard(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) accent.copy(alpha = 0.16f) else Color(0xFF1D2534)),
+                            .background(if (active) accent.copy(alpha = 0.14f) else QuantumSurfaceElevated),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -167,16 +163,16 @@ fun NetworkInterfaceCard(
                         .scale(0.85f)
                         .testTag(testTag),
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF07090D),
+                        checkedThumbColor = QuantumObsidian,
                         checkedTrackColor = accent,
                         uncheckedThumbColor = QuantumTextMuted,
-                        uncheckedTrackColor = Color(0xFF1E2636),
+                        uncheckedTrackColor = QuantumSurfaceElevated,
                         uncheckedBorderColor = QuantumBorder
                     )
                 )
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Row(
                 verticalAlignment = Alignment.Bottom,
@@ -190,7 +186,7 @@ fun NetworkInterfaceCard(
                         fontSize = 21.sp,
                         fontFeatureSettings = "tnum"
                     ),
-                    color = if (active) accent else QuantumTextMuted,
+                    color = if (active) QuantumTextPrimary else QuantumTextMuted,
                     maxLines = 1
                 )
                 Text(
@@ -198,7 +194,7 @@ fun NetworkInterfaceCard(
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily
                     ),
-                    color = QuantumTextSecondary,
+                    color = if (active) accent else QuantumTextMuted,
                     modifier = Modifier.padding(bottom = 3.dp)
                 )
             }
@@ -214,7 +210,8 @@ fun NetworkInterfaceCard(
                     text = statusText,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 9.5.sp
+                        fontSize = 9.5.sp,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = if (active) accent.copy(alpha = 0.85f) else QuantumTextMuted,
                     maxLines = 1
@@ -223,7 +220,8 @@ fun NetworkInterfaceCard(
                     text = FormatUtils.formatBytes(sessionBytes),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 9.5.sp
+                        fontSize = 9.5.sp,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = QuantumTextMuted,
                     maxLines = 1
@@ -534,9 +532,9 @@ fun CompletedDownloadCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(QuantumSurface)
-            .border(1.dp, NeonEmerald.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+            .border(1.dp, QuantumBorder, RoundedCornerShape(18.dp))
             .clickable(onClick = onOpen)
-            .padding(14.dp)
+            .padding(16.dp)
             .testTag("completed_download_card_${item.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -588,8 +586,8 @@ fun CompletedDownloadCard(
                 FilledTonalButton(
                     onClick = onOpen,
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = NeonEmerald.copy(alpha = 0.16f),
-                        contentColor = NeonEmerald
+                        containerColor = ElectricViolet.copy(alpha = 0.16f),
+                        contentColor = ElectricVioletSoft
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("open_download_${item.id}")
@@ -652,7 +650,7 @@ private fun SegmentHeatStrip(
         val corner = CornerRadius(h / 2f, h / 2f)
 
         drawRoundRect(
-            color = Color(0xFF1F2839),
+            color = QuantumSurfaceElevated,
             topLeft = Offset.Zero,
             size = Size(w, h),
             cornerRadius = corner
@@ -661,7 +659,7 @@ private fun SegmentHeatStrip(
         if (segments.isEmpty()) {
             if (fallbackProgress > 0f) {
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(listOf(NeonCyan, fallbackColor, NeonEmerald)),
+                    color = fallbackColor,
                     topLeft = Offset.Zero,
                     size = Size(w * fallbackProgress.coerceIn(0f, 1f), h),
                     cornerRadius = corner
@@ -715,15 +713,15 @@ private fun FileTypeBadge(fileName: String, mimeType: String, accent: Color) {
         modifier = Modifier
             .size(42.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(accent.copy(alpha = 0.14f))
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+            .background(QuantumSurfaceElevated)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = accent,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(21.dp)
         )
     }
 }

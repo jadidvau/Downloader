@@ -62,8 +62,10 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
 import com.example.ui.theme.QuantumObsidian
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -94,9 +96,9 @@ fun RefreshLinkDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(QuantumSurface)
-                .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                .border(1.dp, QuantumBorderGlow, RoundedCornerShape(18.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
@@ -112,16 +114,16 @@ fun RefreshLinkDialog(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(NeonCyan.copy(alpha = 0.16f))
-                            .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(QuantumSurfaceElevated)
+                            .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Sync,
                             contentDescription = null,
                             tint = NeonCyan,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
@@ -148,9 +150,9 @@ fun RefreshLinkDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(QuantumObsidian)
-                    .border(1.dp, QuantumBorder, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(QuantumSurfaceElevated)
+                    .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
                     .padding(12.dp)
             ) {
                 Text(
@@ -194,17 +196,17 @@ fun RefreshLinkDialog(
                     }
                 },
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = QuantumObsidian,
-                    unfocusedContainerColor = QuantumObsidian,
-                    focusedBorderColor = NeonCyan,
+                    focusedContainerColor = QuantumSurfaceElevated,
+                    unfocusedContainerColor = QuantumSurfaceElevated,
+                    focusedBorderColor = QuantumBorderGlow,
                     unfocusedBorderColor = QuantumBorder,
                     focusedTextColor = QuantumTextPrimary,
                     unfocusedTextColor = QuantumTextPrimary,
-                    focusedLabelColor = NeonCyan,
+                    focusedLabelColor = ElectricVioletSoft,
                     unfocusedLabelColor = QuantumTextMuted,
-                    cursorColor = NeonCyan
+                    cursorColor = ElectricVioletSoft
                 ),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("refresh_link_url_input")
@@ -254,8 +256,8 @@ fun RefreshLinkDialog(
                         ?: target.url
                     onOpenInBrowser(browserTarget)
                 },
-                shape = RoundedCornerShape(14.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, QuantumBorderGlow),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -264,14 +266,14 @@ fun RefreshLinkDialog(
                 Icon(
                     imageVector = Icons.Rounded.Language,
                     contentDescription = null,
-                    tint = NeonCyan,
+                    tint = QuantumTextPrimary,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Open in Browser to Grab New Link",
                     style = MaterialTheme.typography.labelLarge,
-                    color = NeonCyan
+                    color = QuantumTextPrimary
                 )
             }
 
@@ -287,11 +289,11 @@ fun RefreshLinkDialog(
                     )
                 },
                 enabled = isValidUrl,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ElectricViolet,
                     contentColor = QuantumTextPrimary,
-                    disabledContainerColor = Color(0xFF252D3D),
+                    disabledContainerColor = QuantumSurfaceElevated,
                     disabledContentColor = QuantumTextMuted
                 ),
                 modifier = Modifier
@@ -326,15 +328,15 @@ private fun CompactHeaderField(
         label = { Text(label, fontSize = 11.sp) },
         singleLine = true,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = QuantumObsidian,
-            unfocusedContainerColor = QuantumObsidian,
-            focusedBorderColor = ElectricViolet,
+            focusedContainerColor = QuantumSurfaceElevated,
+            unfocusedContainerColor = QuantumSurfaceElevated,
+            focusedBorderColor = QuantumBorderGlow,
             unfocusedBorderColor = QuantumBorder,
             focusedTextColor = QuantumTextPrimary,
             unfocusedTextColor = QuantumTextPrimary,
             focusedLabelColor = ElectricVioletSoft,
             unfocusedLabelColor = QuantumTextMuted,
-            cursorColor = NeonCyan
+            cursorColor = ElectricVioletSoft
         ),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()

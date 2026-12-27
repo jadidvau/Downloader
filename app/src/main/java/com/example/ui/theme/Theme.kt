@@ -7,19 +7,17 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val ColorBorderContainer = androidx.compose.ui.graphics.Color(0xFF20293B)
-
 private val QuantumDarkColorScheme = darkColorScheme(
     primary = ElectricViolet,
     onPrimary = QuantumTextPrimary,
     primaryContainer = ElectricVioletDim,
     onPrimaryContainer = ElectricVioletSoft,
     secondary = NeonCyan,
-    onSecondary = QuantumObsidianDeep,
+    onSecondary = QuantumObsidian,
     secondaryContainer = NeonCyanDim,
     onSecondaryContainer = NeonCyan,
     tertiary = NeonEmerald,
-    onTertiary = QuantumObsidianDeep,
+    onTertiary = QuantumObsidian,
     tertiaryContainer = NeonEmeraldDim,
     onTertiaryContainer = NeonEmerald,
     background = QuantumObsidian,
@@ -32,20 +30,21 @@ private val QuantumDarkColorScheme = darkColorScheme(
     surfaceContainerLow = QuantumObsidian,
     surfaceContainer = QuantumSurface,
     surfaceContainerHigh = QuantumSurfaceElevated,
-    surfaceContainerHighest = ColorBorderContainer,
+    surfaceContainerHighest = QuantumSurfaceElevated,
     outline = QuantumBorder,
     outlineVariant = QuantumBorderGlow,
     error = QuantumCoral,
-    onError = QuantumObsidianDeep,
+    onError = QuantumTextPrimary,
     errorContainer = QuantumCoralDim,
     onErrorContainer = QuantumCoral
 )
 
+// Unified Pro Radii: 12dp buttons/inputs, 18dp main cards, 20dp sheets, 24dp dialogs
 val QuantumShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable

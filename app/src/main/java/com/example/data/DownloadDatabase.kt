@@ -73,6 +73,7 @@ data class DownloadEntity(
     val cookieHeader: String? = null,
     val userAgentHeader: String? = null,
     val refererHeader: String? = null,
+    val originHeader: String? = null,
     val contentDispositionHeader: String? = null
 ) {
     val downloadStatus: DownloadStatus
@@ -269,7 +270,7 @@ interface SegmentDao {
 
 @Database(
     entities = [DownloadEntity::class, SegmentEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class DownloadDatabase : RoomDatabase() {
@@ -289,6 +290,12 @@ abstract class DownloadDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN originHeader TEXT")
+            }
+        }
+
         fun getInstance(context: Context): DownloadDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -296,7 +303,7 @@ abstract class DownloadDatabase : RoomDatabase() {
                     DownloadDatabase::class.java,
                     "quantum_downloads.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

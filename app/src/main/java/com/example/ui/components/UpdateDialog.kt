@@ -56,9 +56,11 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.QuantumAmber
 import com.example.ui.theme.QuantumBorder
+import com.example.ui.theme.QuantumBorderGlow
 import com.example.ui.theme.QuantumCoral
 import com.example.ui.theme.QuantumObsidianDeep
 import com.example.ui.theme.QuantumSurface
+import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
@@ -89,24 +91,16 @@ fun UpdateDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .clip(RoundedCornerShape(26.dp))
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xFF171D2B), QuantumSurface)
-                    )
-                )
+                .clip(RoundedCornerShape(18.dp))
+                .background(QuantumSurface)
                 .border(
                     1.dp,
                     when (state) {
-                        is UpdateUiState.Available,
-                        is UpdateUiState.Downloading,
-                        is UpdateUiState.ReadyToInstall -> ElectricViolet.copy(alpha = 0.65f)
-                        is UpdateUiState.PermissionRequired -> QuantumAmber.copy(alpha = 0.65f)
-                        is UpdateUiState.Error -> QuantumCoral.copy(alpha = 0.65f)
-                        is UpdateUiState.UpToDate -> NeonEmerald.copy(alpha = 0.5f)
-                        else -> QuantumBorder
+                        is UpdateUiState.Error -> QuantumCoral.copy(alpha = 0.45f)
+                        is UpdateUiState.PermissionRequired -> QuantumAmber.copy(alpha = 0.45f)
+                        else -> QuantumBorderGlow
                     },
-                    RoundedCornerShape(26.dp)
+                    RoundedCornerShape(18.dp)
                 )
                 .padding(22.dp)
                 .testTag("update_dialog")
@@ -233,9 +227,9 @@ private fun AvailableContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 60.dp, max = 180.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(QuantumObsidianDeep)
-                .border(1.dp, QuantumBorder, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .background(QuantumSurfaceElevated)
+                .border(1.dp, QuantumBorder, RoundedCornerShape(12.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(12.dp)
         ) {
@@ -254,7 +248,7 @@ private fun AvailableContent(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -264,7 +258,7 @@ private fun AvailableContent(
             }
             Button(
                 onClick = onUpdateNow,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ElectricViolet,
                     contentColor = QuantumTextPrimary
@@ -308,12 +302,12 @@ private fun DownloadingContent(state: UpdateUiState.Downloading) {
         LinearProgressIndicator(
             progress = { state.progress },
             color = ElectricViolet,
-            trackColor = Color(0xFF1F2839),
+            trackColor = QuantumSurfaceElevated,
             strokeCap = StrokeCap.Round,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(10.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .height(8.dp)
+                .clip(RoundedCornerShape(999.dp))
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -328,12 +322,17 @@ private fun DownloadingContent(state: UpdateUiState.Downloading) {
                 } else {
                     FormatUtils.formatBytes(state.downloadedBytes)
                 },
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFeatureSettings = "tnum"
+                ),
                 color = QuantumTextSecondary
             )
             Text(
                 text = "${(state.progress * 100).toInt()}% • ${FormatUtils.formatSpeedLabel(state.speedBytesPerSec)}",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = ElectricVioletSoft
             )
         }
@@ -382,7 +381,7 @@ private fun PermissionContent(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -391,7 +390,7 @@ private fun PermissionContent(
             }
             Button(
                 onClick = onGrantPermission,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = QuantumAmber,
                     contentColor = QuantumObsidianDeep
@@ -432,7 +431,7 @@ private fun ReadyContent(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -441,7 +440,7 @@ private fun ReadyContent(
             }
             Button(
                 onClick = onInstallNow,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = NeonEmerald,
                     contentColor = QuantumObsidianDeep
@@ -490,7 +489,7 @@ private fun InfoContent(
         Spacer(modifier = Modifier.height(18.dp))
         Button(
             onClick = onDismiss,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
             modifier = Modifier
                 .fillMaxWidth()
@@ -535,7 +534,7 @@ private fun ErrorContent(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -545,7 +544,7 @@ private fun ErrorContent(
             if (state.release != null) {
                 Button(
                     onClick = onRetry,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
                     modifier = Modifier
                         .weight(1f)
@@ -562,14 +561,16 @@ private fun ErrorContent(
 private fun MetaChip(label: String, color: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.14f))
-            .border(1.dp, color.copy(alpha = 0.4f), RoundedCornerShape(50))
+            .clip(RoundedCornerShape(999.dp))
+            .background(QuantumSurfaceElevated)
+            .border(1.dp, QuantumBorder, RoundedCornerShape(999.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontFeatureSettings = "tnum"
+            ),
             color = color
         )
     }
