@@ -109,14 +109,14 @@ fun StreamSubTabPillBar(
                     .clip(RoundedCornerShape(999.dp))
                     .background(bgColor)
                     .clickable { onSelectTab(tab) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .padding(horizontal = 10.5.dp, vertical = 7.dp)
                     .testTag("stream_subtab_${tab.name.lowercase()}")
             ) {
                 Text(
                     text = tab.label,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        fontSize = 12.sp
+                        fontSize = 11.5.sp
                     ),
                     color = txtColor,
                     maxLines = 1

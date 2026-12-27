@@ -64,6 +64,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.stream.AddonManager
 import com.example.stream.InstalledAddon
+import com.example.stream.M3uPlaylistConfig
 
 @Composable
 fun AddonsScreen(
@@ -79,7 +80,13 @@ fun AddonsScreen(
     onOpenCustomSources: () -> Unit,
     onRefreshCatalogs: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    m3uPlaylists: List<M3uPlaylistConfig> = emptyList(),
+    isRefreshingM3u: Boolean = false,
+    onToggleM3uPlaylist: (String) -> Unit = {},
+    onAddCustomM3uPlaylist: (name: String, url: String) -> Unit = { _, _ -> },
+    onRemoveCustomM3uPlaylist: (String) -> Unit = {},
+    onRefreshM3uPlaylists: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -264,6 +271,20 @@ fun AddonsScreen(
                         }
                     }
                 )
+            }
+
+            if (m3uPlaylists.isNotEmpty()) {
+                item(key = "manage_m3u_playlists_section") {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ManageM3uPlaylistsSection(
+                        playlists = m3uPlaylists,
+                        isRefreshing = isRefreshingM3u,
+                        onTogglePlaylist = onToggleM3uPlaylist,
+                        onAddCustomPlaylist = onAddCustomM3uPlaylist,
+                        onRemoveCustomPlaylist = onRemoveCustomM3uPlaylist,
+                        onRefreshPlaylists = onRefreshM3uPlaylists
+                    )
+                }
             }
 
             item(key = "addons_bottom_spacer") {

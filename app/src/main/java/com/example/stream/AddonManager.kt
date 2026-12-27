@@ -92,9 +92,9 @@ class AddonManager(
             ),
             InstalledAddon(
                 id = CUSTOM_ADDON_ID,
-                name = "Custom Playlists & Servers",
-                version = "1.0.0",
-                description = "Your personal direct MP4/HLS/DASH links, M3U/M3U8 IPTV playlists, and self-hosted Jellyfin, Emby, or WebDAV endpoints.",
+                name = "Live TV & Custom Playlists",
+                version = "1.1.0",
+                description = "Built-in free-to-air legal M3U/M3U8 playlists (Movies, Free-TV HD, Bangladesh, Bengali, Sports, News & more), plus your own M3U/MP4/HLS links and Jellyfin/Emby servers.",
                 logo = "",
                 manifestUrl = "quantum://custom-sources",
                 transportBaseUrl = "quantum://custom-sources",

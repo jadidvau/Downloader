@@ -16,6 +16,7 @@ import com.example.network.NetworkInterfaceManager
 import com.example.scheduler.DownloadScheduler
 import com.example.service.DownloadService
 import com.example.stream.AddonManager
+import com.example.stream.M3uPlaylistManager
 import com.example.stream.StreamCacheProvider
 import com.example.stream.StreamCatalogRepository
 import com.example.stream.StreamStore
@@ -58,6 +59,9 @@ class QuantumApp : Application(), ImageLoaderFactory {
         private set
 
     lateinit var addonManager: AddonManager
+        private set
+
+    lateinit var m3uPlaylistManager: M3uPlaylistManager
         private set
 
     lateinit var streamCatalogRepository: StreamCatalogRepository
@@ -132,6 +136,10 @@ class QuantumApp : Application(), ImageLoaderFactory {
         }
         streamStore = StreamStore(this)
         addonManager = AddonManager(
+            context = this,
+            httpClient = streamOkHttpClient
+        )
+        m3uPlaylistManager = M3uPlaylistManager(
             context = this,
             httpClient = streamOkHttpClient
         )

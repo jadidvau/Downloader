@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 
 enum class StreamSubTab(val label: String) {
     HOME("Home"),
+    LIVE("Live"),
     DISCOVER("Discover"),
     PROFILE("Profile")
 }
@@ -59,7 +60,8 @@ data class StreamItem(
     val archiveIdentifier: String? = null,
     val directUrl: String? = null,
     val streamType: StreamType = StreamType.MP4,
-    val isCustomSource: Boolean = false
+    val isCustomSource: Boolean = false,
+    val headers: Map<String, String> = emptyMap()
 ) {
     val isResolvable: Boolean
         get() = !directUrl.isNullOrBlank() || !archiveIdentifier.isNullOrBlank() || !imdbId.isNullOrBlank()

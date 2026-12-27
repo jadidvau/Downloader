@@ -13,6 +13,9 @@ import com.example.stream.CatalogOption
 import com.example.stream.CustomSourceType
 import com.example.stream.CustomStreamSource
 import com.example.stream.InstalledAddon
+import com.example.stream.M3uChannel
+import com.example.stream.M3uPlaylistConfig
+import com.example.stream.M3uPlaylistManager
 import com.example.stream.ResolvedAddonStream
 import com.example.stream.StreamCacheProvider
 import com.example.stream.StreamItem
@@ -61,6 +64,14 @@ data class StreamUiState(
     val isLoadingDiscover: Boolean = false,
     val isLoadingMoreDiscover: Boolean = false,
     val canLoadMoreDiscover: Boolean = true,
+    // Free-to-air Legal M3U/M3U8 Live TV & Movies state
+    val m3uPlaylists: List<M3uPlaylistConfig> = emptyList(),
+    val m3uChannels: List<M3uChannel> = emptyList(),
+    val filteredM3uChannels: List<M3uChannel> = emptyList(),
+    val selectedM3uCategory: String = M3uPlaylistManager.CATEGORY_ALL,
+    val m3uSearchQuery: String = "",
+    val isLoadingM3u: Boolean = false,
+    val isRefreshingM3u: Boolean = false,
     val customItems: List<StreamItem> = emptyList(),
     val myList: List<StreamItem> = emptyList(),
     val continueWatching: List<WatchProgress> = emptyList(),
@@ -97,6 +108,7 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
     private val store = app.streamStore
     private val repo = app.streamCatalogRepository
     private val addonManager = app.addonManager
+    private val m3uManager = app.m3uPlaylistManager
 
     private val _uiState = MutableStateFlow(StreamUiState())
     val uiState: StateFlow<StreamUiState> = _uiState.asStateFlow()
@@ -109,8 +121,11 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
     private var selectedCatalogJob: Job? = null
     private var discoverLoadJob: Job? = null
     private var discoverFilterJob: Job? = null
+    private var m3uSyncJob: Job? = null
+    private var m3uFilterJob: Job? = null
     private var loadedSourcesSnapshot: List<CustomStreamSource> = emptyList()
     private var loadedAddonsKey: String = ""
+    private var loadedM3uKey: String = ""
     private var restoredCatalogId: String? = null
     private var discoverStaleHits: Int = 0
 
@@ -188,12 +203,173 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             loadDiscoverInitial(mediaType = "all", forceRefresh = false)
         }
+        // Observe M3U playlists and load 6h disk cache immediately (~0ms), then sync stale/missing silently
+        viewModelScope.launch {
+            m3uManager.playlists.collect { configs ->
+                val newKey = configs.joinToString("|") { "${it.id}:${it.isEnabled}:${it.url}" }
+                _uiState.update { state ->
+                    val countMap = state.m3uPlaylists.associate { it.id to (it.channelCount to it.isLoaded) }
+                    val merged = configs.map { cfg ->
+                        val prev = countMap[cfg.id]
+                        if (prev != null) cfg.copy(channelCount = prev.first, isLoaded = prev.second) else cfg
+                    }
+                    state.copy(m3uPlaylists = merged)
+                }
+                if (newKey != loadedM3uKey) {
+                    val isInitial = loadedM3uKey.isEmpty()
+                    loadedM3uKey = newKey
+                    syncM3uPlaylistsInternal(configs, forceRefresh = false, readCacheFirst = isInitial)
+                }
+            }
+        }
     }
 
     fun selectSubTab(tab: StreamSubTab) {
         _uiState.update { it.copy(activeSubTab = tab) }
         if (tab == StreamSubTab.DISCOVER && _uiState.value.discoverItems.isEmpty() && !_uiState.value.isLoadingDiscover) {
             loadDiscoverInitial(_uiState.value.discoverMediaType, forceRefresh = false)
+        } else if (tab == StreamSubTab.LIVE && _uiState.value.m3uChannels.isEmpty() && !_uiState.value.isLoadingM3u) {
+            refreshM3uPlaylists(forceRefresh = false)
+        }
+    }
+
+    fun selectM3uCategory(category: String) {
+        _uiState.update { it.copy(selectedM3uCategory = category) }
+        recomputeM3uFilter()
+    }
+
+    fun updateM3uSearchQuery(query: String) {
+        _uiState.update { it.copy(m3uSearchQuery = query) }
+        recomputeM3uFilter()
+    }
+
+    fun toggleM3uPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            m3uManager.togglePlaylist(playlistId)
+        }
+    }
+
+    fun addCustomM3uPlaylist(name: String, url: String) {
+        viewModelScope.launch {
+            m3uManager.addCustomPlaylist(name, url)
+                .onSuccess { added ->
+                    _events.tryEmit("Added M3U playlist: ${added.name}")
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.message ?: "Invalid M3U playlist URL")
+                }
+        }
+    }
+
+    fun removeCustomM3uPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            m3uManager.removeCustomPlaylist(playlistId)
+            _events.tryEmit("Removed M3U playlist")
+        }
+    }
+
+    fun refreshM3uPlaylists(forceRefresh: Boolean = true) {
+        val current = _uiState.value.m3uPlaylists
+        if (current.isEmpty()) return
+        syncM3uPlaylistsInternal(current, forceRefresh = forceRefresh, readCacheFirst = !forceRefresh)
+    }
+
+    private fun syncM3uPlaylistsInternal(
+        configs: List<M3uPlaylistConfig>,
+        forceRefresh: Boolean,
+        readCacheFirst: Boolean
+    ) {
+        m3uSyncJob?.cancel()
+        m3uSyncJob = viewModelScope.launch {
+            val enabledCount = configs.count { it.isEnabled }
+            if (enabledCount == 0) {
+                _uiState.update { state ->
+                    state.copy(
+                        m3uPlaylists = state.m3uPlaylists.map { it.copy(channelCount = 0, isLoaded = true) },
+                        m3uChannels = emptyList(),
+                        filteredM3uChannels = emptyList(),
+                        isLoadingM3u = false,
+                        isRefreshingM3u = false
+                    )
+                }
+                return@launch
+            }
+
+            if (readCacheFirst) {
+                val cached = m3uManager.loadCachedChannels(configs)
+                if (cached.channels.isNotEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            m3uPlaylists = state.m3uPlaylists.map { cfg ->
+                                val count = cached.countsByPlaylist[cfg.id]
+                                if (count != null) cfg.copy(channelCount = count, isLoaded = true)
+                                else cfg.copy(channelCount = 0, isLoaded = false)
+                            },
+                            m3uChannels = cached.channels,
+                            isLoadingM3u = false
+                        )
+                    }
+                    recomputeM3uFilter()
+                    if (!forceRefresh && !cached.hasStalePlaylists) return@launch
+                } else {
+                    _uiState.update { it.copy(isLoadingM3u = true) }
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isRefreshingM3u = true,
+                        isLoadingM3u = it.m3uChannels.isEmpty()
+                    )
+                }
+            }
+
+            val result = m3uManager.loadAndSyncPlaylists(
+                activePlaylists = configs,
+                forceRefresh = forceRefresh
+            )
+            _uiState.update { state ->
+                state.copy(
+                    m3uPlaylists = state.m3uPlaylists.map { cfg ->
+                        val count = result.countsByPlaylist[cfg.id]
+                        if (count != null) cfg.copy(channelCount = count, isLoaded = true)
+                        else cfg.copy(channelCount = 0, isLoaded = false)
+                    },
+                    m3uChannels = result.channels,
+                    isLoadingM3u = false,
+                    isRefreshingM3u = false
+                )
+            }
+            recomputeM3uFilter()
+            if (forceRefresh) {
+                _events.tryEmit("Synced ${result.channels.size} live channels")
+            }
+        }
+    }
+
+    private fun recomputeM3uFilter() {
+        m3uFilterJob?.cancel()
+        m3uFilterJob = viewModelScope.launch {
+            val state = _uiState.value
+            val channels = state.m3uChannels
+            val category = state.selectedM3uCategory
+            val query = state.m3uSearchQuery.trim()
+            val filtered = withContext(Dispatchers.Default) {
+                channels.filter { ch ->
+                    val matchesCategory = category == M3uPlaylistManager.CATEGORY_ALL ||
+                        ch.category.equals(category, ignoreCase = true) ||
+                        ch.groupTitle.contains(category, ignoreCase = true) ||
+                        (category == "Bengali" && (ch.playlistId == "m3u_bengali" || ch.name.contains("bangla", ignoreCase = true) || ch.name.contains("bengali", ignoreCase = true))) ||
+                        (category == "Bangladesh" && ch.playlistId == "m3u_bangladesh") ||
+                        (category == "Free-TV HD" && ch.playlistId == "m3u_free_tv") ||
+                        (category == "India" && ch.playlistId == "m3u_india")
+                    if (!matchesCategory) return@filter false
+                    if (query.isEmpty()) return@filter true
+                    ch.name.contains(query, ignoreCase = true) ||
+                        ch.groupTitle.contains(query, ignoreCase = true) ||
+                        ch.playlistName.contains(query, ignoreCase = true)
+                }
+            }
+            _uiState.update { it.copy(filteredM3uChannels = filtered) }
         }
     }
 
@@ -743,12 +919,27 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 matchesQ && matchesGenre && matchesYear
             }
 
+            val m3uMatches = withContext(Dispatchers.Default) {
+                state.m3uChannels
+                    .asSequence()
+                    .filter { ch ->
+                        query.isNotEmpty() && (
+                            ch.name.contains(query, ignoreCase = true) ||
+                                ch.groupTitle.contains(query, ignoreCase = true) ||
+                                ch.playlistName.contains(query, ignoreCase = true)
+                            )
+                    }
+                    .take(40)
+                    .map { M3uPlaylistManager.toStreamItem(it) }
+                    .toList()
+            }
+
             val remoteMatches = repo.searchAllCatalogs(
                 query = query,
                 genreFilter = genre,
                 yearFilter = year
             )
-            val combined = (localMatches + remoteMatches).distinctBy { it.id }
+            val combined = (localMatches + m3uMatches + remoteMatches).distinctBy { it.id }
             _uiState.update { it.copy(searchResults = combined, isSearching = false) }
         }
     }
@@ -764,7 +955,7 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 !item.isCustomSource &&
                 (!item.imdbId.isNullOrBlank() || !item.archiveIdentifier.isNullOrBlank())
             if (!shouldBypassDirect && StreamCacheProvider.isPlayableStreamUrl(item.directUrl)) {
-                onResolved(item.directUrl!!, item.streamType, emptyMap())
+                onResolved(item.directUrl!!, item.streamType, item.headers)
                 return@launch
             }
             _uiState.update { it.copy(isResolvingStream = true) }

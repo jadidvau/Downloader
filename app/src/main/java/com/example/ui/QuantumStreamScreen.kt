@@ -74,6 +74,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.stream.BuiltInCatalogs
+import com.example.stream.M3uChannel
+import com.example.stream.M3uPlaylistManager
 import com.example.stream.StreamCacheProvider
 import com.example.stream.StreamItem
 import com.example.stream.StreamSubTab
@@ -82,7 +84,9 @@ import com.example.stream.WatchProgress
 import com.example.ui.stream.AddonsScreen
 import com.example.ui.stream.CatalogPickerSheet
 import com.example.ui.stream.DiscoverPosterWall
+import com.example.ui.stream.LiveM3uView
 import com.example.ui.stream.ManageSourcesSheet
+import com.example.ui.stream.M3uChannelCard
 import com.example.ui.stream.StreamColors
 import com.example.ui.stream.StreamDetailSheet
 import com.example.ui.stream.StreamPosterImage
@@ -152,6 +156,11 @@ fun QuantumStreamScreen(
 
     val playItem: (StreamItem, Long) -> Unit = { item, resumePos ->
         playItemWithFreshCheck(item, resumePos, false)
+    }
+
+    val playM3uChannel: (M3uChannel) -> Unit = { channel ->
+        val item = M3uPlaylistManager.toStreamItem(channel)
+        safeLaunchPlayer(item, channel.streamUrl, channel.streamType, 0L, channel.headers)
     }
 
     Box(
@@ -226,6 +235,23 @@ fun QuantumStreamScreen(
                 modifier = Modifier.weight(1f)
             ) { activeTab ->
                 when (activeTab) {
+                    StreamSubTab.LIVE -> {
+                        LiveM3uView(
+                            channels = uiState.filteredM3uChannels,
+                            totalChannelsCount = uiState.m3uChannels.size,
+                            selectedCategory = uiState.selectedM3uCategory,
+                            searchQuery = uiState.m3uSearchQuery,
+                            isLoading = uiState.isLoadingM3u,
+                            isRefreshing = uiState.isRefreshingM3u,
+                            enabledPlaylistCount = uiState.m3uPlaylists.count { it.isEnabled },
+                            onSelectCategory = streamViewModel::selectM3uCategory,
+                            onSearchQueryChange = streamViewModel::updateM3uSearchQuery,
+                            onPlayChannel = playM3uChannel,
+                            onRefresh = { streamViewModel.refreshM3uPlaylists(forceRefresh = true) },
+                            onOpenManage = { showAddons = true }
+                        )
+                    }
+
                     StreamSubTab.DISCOVER -> {
                         DiscoverPosterWall(
                             items = uiState.filteredDiscoverItems,
@@ -284,6 +310,54 @@ fun QuantumStreamScreen(
                     onAddonsClick = { showAddons = true },
                     onSettingsClick = onOpenSettings
                 )
+            }
+
+            // Free-to-Air Live TV & M3U Preview Carousel
+            if (uiState.m3uChannels.isNotEmpty()) {
+                item(key = "home_live_m3u_section", contentType = "carousel_section") {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SectionHeader(
+                            title = "Live & Free M3U",
+                            badge = "${uiState.m3uChannels.size} LIVE"
+                        )
+                        TextButton(
+                            onClick = { streamViewModel.selectSubTab(StreamSubTab.LIVE) },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("home_live_see_all_button")
+                        ) {
+                            Text(
+                                text = "See All",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = StreamColors.Crimson
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(
+                            items = uiState.m3uChannels.take(16),
+                            key = { "home_m3u_${it.id}" },
+                            contentType = { "m3u_home_card" }
+                        ) { ch ->
+                            M3uChannelCard(
+                                channel = ch,
+                                onClick = { playM3uChannel(ch) },
+                                modifier = Modifier.width(168.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             // Dynamic Selected Catalog Carousel (shown when user picks any non-default catalog)
@@ -690,9 +764,16 @@ fun QuantumStreamScreen(
                 },
                 onRefreshCatalogs = {
                     streamViewModel.refreshCatalog(forceRefresh = true)
-                    onShowMessage("Refreshing catalogs & clearing cache...")
+                    streamViewModel.refreshM3uPlaylists(forceRefresh = true)
+                    onShowMessage("Refreshing catalogs & M3U playlists...")
                 },
-                onBack = { showAddons = false }
+                onBack = { showAddons = false },
+                m3uPlaylists = uiState.m3uPlaylists,
+                isRefreshingM3u = uiState.isRefreshingM3u,
+                onToggleM3uPlaylist = streamViewModel::toggleM3uPlaylist,
+                onAddCustomM3uPlaylist = streamViewModel::addCustomM3uPlaylist,
+                onRemoveCustomM3uPlaylist = streamViewModel::removeCustomM3uPlaylist,
+                onRefreshM3uPlaylists = { streamViewModel.refreshM3uPlaylists(forceRefresh = true) }
             )
         }
     }
@@ -765,7 +846,13 @@ fun QuantumStreamScreen(
             onAddSource = streamViewModel::addCustomSource,
             onRemoveSource = streamViewModel::removeCustomSource,
             onRefreshSources = { streamViewModel.refreshCustomSources(silent = false) },
-            onDismiss = { showSourcesSheet = false }
+            onDismiss = { showSourcesSheet = false },
+            m3uPlaylists = uiState.m3uPlaylists,
+            isRefreshingM3u = uiState.isRefreshingM3u,
+            onToggleM3uPlaylist = streamViewModel::toggleM3uPlaylist,
+            onAddCustomM3uPlaylist = streamViewModel::addCustomM3uPlaylist,
+            onRemoveCustomM3uPlaylist = streamViewModel::removeCustomM3uPlaylist,
+            onRefreshM3uPlaylists = { streamViewModel.refreshM3uPlaylists(forceRefresh = true) }
         )
     }
 

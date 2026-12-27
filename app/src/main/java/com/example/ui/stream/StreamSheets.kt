@@ -855,7 +855,13 @@ fun ManageSourcesSheet(
     onAddSource: (name: String, url: String, type: CustomSourceType, apiKey: String) -> Unit,
     onRemoveSource: (String) -> Unit,
     onRefreshSources: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    m3uPlaylists: List<com.example.stream.M3uPlaylistConfig> = emptyList(),
+    isRefreshingM3u: Boolean = false,
+    onToggleM3uPlaylist: (String) -> Unit = {},
+    onAddCustomM3uPlaylist: (name: String, url: String) -> Unit = { _, _ -> },
+    onRemoveCustomM3uPlaylist: (String) -> Unit = {},
+    onRefreshM3uPlaylists: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedType by remember { mutableStateOf(CustomSourceType.DIRECT_STREAM) }
@@ -1106,6 +1112,20 @@ fun ManageSourcesSheet(
                         }
                     }
                 }
+            }
+
+            if (m3uPlaylists.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(20.dp))
+                HorizontalDivider(color = StreamColors.HairlineBorder)
+                Spacer(modifier = Modifier.height(14.dp))
+                ManageM3uPlaylistsSection(
+                    playlists = m3uPlaylists,
+                    isRefreshing = isRefreshingM3u,
+                    onTogglePlaylist = onToggleM3uPlaylist,
+                    onAddCustomPlaylist = onAddCustomM3uPlaylist,
+                    onRemoveCustomPlaylist = onRemoveCustomM3uPlaylist,
+                    onRefreshPlaylists = onRefreshM3uPlaylists
+                )
             }
         }
     }

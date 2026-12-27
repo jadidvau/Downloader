@@ -253,6 +253,7 @@ fun QuantumPlayerScreen(
     var triedNoRefererFallback by remember(mediaUri) { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(savedPositionMs) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
+    var isLiveStream by remember(mediaUri) { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     val seekInteractionSource = remember { MutableInteractionSource() }
@@ -474,6 +475,7 @@ fun QuantumPlayerScreen(
             if (dur > 0L && dur != C.TIME_UNSET) {
                 totalDurationMs = dur
             }
+            isLiveStream = exoPlayer.isCurrentMediaItemLive
             liveBufferPercent = exoPlayer.bufferedPercentage.coerceIn(0, 100)
             exoPlayer.videoFormat?.height?.takeIf { it > 0 }?.let { h ->
                 liveResolutionLabel = when {
@@ -1344,16 +1346,52 @@ fun QuantumPlayerScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${formatPlayerTime(displayPositionMs)} / ${formatPlayerTime(safeDurationMs)}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = QuantumTextPrimary,
-                                modifier = Modifier.testTag("player_timer_text")
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isLiveStream) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFFE50914))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            .testTag("player_live_badge")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                        )
+                                        Text(
+                                            text = "LIVE",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 9.5.sp,
+                                                letterSpacing = 0.5.sp
+                                            ),
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (isLiveStream && safeDurationMs <= 0L) {
+                                        formatPlayerTime(displayPositionMs)
+                                    } else {
+                                        "${formatPlayerTime(displayPositionMs)} / ${formatPlayerTime(safeDurationMs)}"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = QuantumTextPrimary,
+                                    modifier = Modifier.testTag("player_timer_text")
+                                )
+                            }
                             if (aspectMode != AspectRatioMode.FIT && !isAudio) {
                                 Text(
                                     text = aspectMode.label,

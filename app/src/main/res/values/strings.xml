@@ -80,4 +80,8 @@
     <string name="cd_addon_uninstall">Uninstall addon</string>
     <string name="cd_addon_install">Install addon from URL</string>
     <string name="cd_player_live_speed">Live streaming speed meter</string>
+    <string name="cd_m3u_refresh">Refresh M3U playlists</string>
+    <string name="cd_m3u_manage">Manage M3U playlists</string>
+    <string name="cd_m3u_search">Search live channels</string>
+    <string name="cd_m3u_remove">Remove custom M3U playlist</string>
 </resources>
