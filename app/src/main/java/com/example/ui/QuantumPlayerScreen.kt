@@ -12,6 +12,8 @@ import android.util.Rational
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -54,9 +56,11 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MusicNote
@@ -113,10 +117,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -161,6 +167,15 @@ private data class MediaTrackItem(
     val isSelected: Boolean
 )
 
+private data class VideoQualityTrackItem(
+    val group: Tracks.Group,
+    val trackIndex: Int,
+    val label: String,
+    val detail: String?,
+    val height: Int,
+    val isSelected: Boolean
+)
+
 @OptIn(UnstableApi::class)
 @Composable
 fun QuantumPlayerScreen(
@@ -169,7 +184,10 @@ fun QuantumPlayerScreen(
     isInPipMode: Boolean,
     onOpenExternally: (DownloadEntity) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialPositionMs: Long = 0L,
+    streamMimeTypeHint: String? = null,
+    onSaveWatchProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -182,7 +200,9 @@ fun QuantumPlayerScreen(
     }
 
     // Persist playback position across configuration/orientation/PiP transitions
-    var savedPositionMs by rememberSaveable(mediaUri.toString()) { mutableLongStateOf(0L) }
+    var savedPositionMs by rememberSaveable(mediaUri.toString()) {
+        mutableLongStateOf(initialPositionMs.coerceAtLeast(0L))
+    }
     var selectedSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var isLocked by remember { mutableStateOf(false) }
@@ -201,10 +221,13 @@ fun QuantumPlayerScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
 
-    // Available audio & subtitle tracks from Media3
+    // Available video quality, audio & subtitle tracks from Media3
+    var videoQualityTracks by remember { mutableStateOf<List<VideoQualityTrackItem>>(emptyList()) }
+    var autoQualitySelected by remember { mutableStateOf(true) }
     var audioTracks by remember { mutableStateOf<List<MediaTrackItem>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<MediaTrackItem>>(emptyList()) }
     var subtitlesDisabled by remember { mutableStateOf(false) }
+    var externalSubtitleUri by remember { mutableStateOf<Uri?>(null) }
 
     // Gesture HUD state (brightness / volume)
     var gestureHudLabel by remember { mutableStateOf<String?>(null) }
@@ -222,22 +245,92 @@ fun QuantumPlayerScreen(
         mutableFloatStateOf(if (current in 0f..1f) current else 0.5f)
     }
 
-    val exoPlayer = remember(mediaUri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(mediaUri))
-            if (savedPositionMs > 0L) {
-                seekTo(savedPositionMs)
+    val buildMediaItem: (Uri?) -> MediaItem = remember(mediaUri, streamMimeTypeHint) {
+        { extSubUri ->
+            val builder = MediaItem.Builder().setUri(mediaUri)
+            val resolvedMime = when {
+                !streamMimeTypeHint.isNullOrBlank() -> streamMimeTypeHint
+                mediaUri.toString().substringBefore('?').endsWith(".m3u8", ignoreCase = true) ->
+                    MimeTypes.APPLICATION_M3U8
+                mediaUri.toString().substringBefore('?').endsWith(".mpd", ignoreCase = true) ->
+                    MimeTypes.APPLICATION_MPD
+                else -> null
             }
-            prepare()
-            playWhenReady = true
+            if (resolvedMime != null) {
+                builder.setMimeType(resolvedMime)
+            }
+            if (extSubUri != null) {
+                val subPath = extSubUri.toString().lowercase()
+                val subMime = if (subPath.endsWith(".vtt")) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+                val subConfig = MediaItem.SubtitleConfiguration.Builder(extSubUri)
+                    .setMimeType(subMime)
+                    .setLanguage("en")
+                    .setLabel("External Subtitle")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+                builder.setSubtitleConfigurations(listOf(subConfig))
+            }
+            builder.build()
         }
     }
 
-    // Listen to Media3 playback state & tracks (dual-audio .mkv / embedded subtitles)
+    val exoPlayer = remember(mediaUri) {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                1_500,  // bufferForPlaybackMs
+                2_500   // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                setMediaItem(buildMediaItem(null))
+                if (savedPositionMs > 0L) {
+                    seekTo(savedPositionMs)
+                }
+                prepare()
+                playWhenReady = true
+            }
+    }
+
+    val externalSubtitleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = exoPlayer.playWhenReady
+            externalSubtitleUri = uri
+            subtitlesDisabled = false
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .build()
+            exoPlayer.setMediaItem(buildMediaItem(uri), resumePos)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = wasPlaying
+            showTrackSheet = false
+            interactionTick++
+        }
+    }
+
+    // Listen to Media3 playback state & tracks (HLS/DASH quality, dual-audio, embedded subtitles)
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (!playing) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+                    onSaveWatchProgress?.invoke(pos, dur)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -249,6 +342,9 @@ fun QuantumPlayerScreen(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                videoQualityTracks = extractVideoQualityTracks(tracks)
+                autoQualitySelected = !exoPlayer.trackSelectionParameters.overrides.keys
+                    .any { it.type == C.TRACK_TYPE_VIDEO }
                 audioTracks = extractTracks(tracks, C.TRACK_TYPE_AUDIO, "Audio")
                 subtitleTracks = extractTracks(tracks, C.TRACK_TYPE_TEXT, "Subtitle")
                 subtitlesDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes
@@ -257,14 +353,18 @@ fun QuantumPlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            savedPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+            savedPositionMs = pos
+            onSaveWatchProgress?.invoke(pos, dur)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
     }
 
-    // Poll playback position smoothly every 250ms while playing
+    // Poll playback position smoothly every 250ms and persist Continue Watching every ~3s
     LaunchedEffect(exoPlayer, isScrubbing) {
+        var tickCount = 0
         while (true) {
             if (!isScrubbing) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -274,6 +374,12 @@ fun QuantumPlayerScreen(
             val dur = exoPlayer.duration
             if (dur > 0L && dur != C.TIME_UNSET) {
                 totalDurationMs = dur
+            }
+            tickCount++
+            if (tickCount % 12 == 0 && exoPlayer.isPlaying && onSaveWatchProgress != null) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val safeDur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+                onSaveWatchProgress.invoke(pos, safeDur)
             }
             delay(250L)
         }
@@ -1130,12 +1236,37 @@ fun QuantumPlayerScreen(
         }
     }
 
-    // Audio & Subtitle Track Selector Modal Sheet
+    // Video Quality, Audio & Subtitle Track Selector Modal Sheet
     if (showTrackSheet) {
         TrackSelectorSheet(
+            videoQualityTracks = videoQualityTracks,
+            autoQualitySelected = autoQualitySelected,
             audioTracks = audioTracks,
             subtitleTracks = subtitleTracks,
             subtitlesDisabled = subtitlesDisabled,
+            hasExternalSubtitle = externalSubtitleUri != null,
+            onSelectAutoQuality = {
+                val params = exoPlayer.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .clearVideoSizeConstraints()
+                    .build()
+                exoPlayer.trackSelectionParameters = params
+                autoQualitySelected = true
+                showTrackSheet = false
+                interactionTick++
+            },
+            onSelectQuality = { quality ->
+                val params = exoPlayer.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setOverrideForType(
+                        TrackSelectionOverride(quality.group.mediaTrackGroup, quality.trackIndex)
+                    )
+                    .build()
+                exoPlayer.trackSelectionParameters = params
+                autoQualitySelected = false
+                showTrackSheet = false
+                interactionTick++
+            },
             onSelectAudio = { track ->
                 val params = exoPlayer.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
@@ -1170,6 +1301,11 @@ fun QuantumPlayerScreen(
                 showTrackSheet = false
                 interactionTick++
             },
+            onLoadExternalSubtitle = {
+                externalSubtitleLauncher.launch(
+                    arrayOf("text/*", "application/x-subrip", "application/octet-stream")
+                )
+            },
             onDismiss = {
                 showTrackSheet = false
                 interactionTick++
@@ -1182,12 +1318,18 @@ fun QuantumPlayerScreen(
 @OptIn(UnstableApi::class)
 @Composable
 private fun TrackSelectorSheet(
+    videoQualityTracks: List<VideoQualityTrackItem>,
+    autoQualitySelected: Boolean,
     audioTracks: List<MediaTrackItem>,
     subtitleTracks: List<MediaTrackItem>,
     subtitlesDisabled: Boolean,
+    hasExternalSubtitle: Boolean,
+    onSelectAutoQuality: () -> Unit,
+    onSelectQuality: (VideoQualityTrackItem) -> Unit,
     onSelectAudio: (MediaTrackItem) -> Unit,
     onSelectSubtitle: (MediaTrackItem) -> Unit,
     onDisableSubtitles: () -> Unit,
+    onLoadExternalSubtitle: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1212,7 +1354,7 @@ private fun TrackSelectorSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Audio & Subtitles",
+                    text = "Quality, Audio & Subtitles",
                     style = MaterialTheme.typography.titleLarge,
                     color = QuantumTextPrimary
                 )
@@ -1225,7 +1367,48 @@ private fun TrackSelectorSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            // Video Quality Section
+            if (videoQualityTracks.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.HighQuality,
+                        contentDescription = null,
+                        tint = ElectricVioletSoft,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "VIDEO QUALITY",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = QuantumTextMuted
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TrackOptionRow(
+                        label = "Auto (Adaptive)",
+                        subtitle = "Best quality for your current speed",
+                        selected = autoQualitySelected,
+                        onClick = onSelectAutoQuality
+                    )
+                    videoQualityTracks.forEach { q ->
+                        TrackOptionRow(
+                            label = q.label,
+                            subtitle = q.detail,
+                            selected = !autoQualitySelected && q.isSelected,
+                            onClick = { onSelectQuality(q) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider(color = QuantumBorder)
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Audio Tracks Section
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1237,7 +1420,7 @@ private fun TrackSelectorSheet(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "AUDIO TRACKS",
+                    text = "AUDIO / VOICE TRACKS",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily,
                         letterSpacing = 0.8.sp
@@ -1298,20 +1481,42 @@ private fun TrackSelectorSheet(
                     selected = subtitlesDisabled || subtitleTracks.none { it.isSelected },
                     onClick = onDisableSubtitles
                 )
-                if (subtitleTracks.isEmpty()) {
-                    Text(
-                        text = "No embedded subtitle tracks detected",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = QuantumTextMuted,
-                        modifier = Modifier.padding(top = 4.dp)
+                subtitleTracks.forEach { track ->
+                    TrackOptionRow(
+                        label = track.label,
+                        subtitle = track.language,
+                        selected = !subtitlesDisabled && track.isSelected,
+                        onClick = { onSelectSubtitle(track) }
                     )
-                } else {
-                    subtitleTracks.forEach { track ->
-                        TrackOptionRow(
-                            label = track.label,
-                            subtitle = track.language,
-                            selected = !subtitlesDisabled && track.isSelected,
-                            onClick = { onSelectSubtitle(track) }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(QuantumSurfaceElevated)
+                        .border(1.dp, QuantumBorderGlow, RoundedCornerShape(12.dp))
+                        .clickable(onClick = onLoadExternalSubtitle)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("player_load_external_subtitle"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = stringResource(R.string.cd_player_load_subtitle),
+                        tint = NeonCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (hasExternalSubtitle) "Replace .srt / .vtt Subtitle" else "Load .srt / .vtt File",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = QuantumTextPrimary
+                        )
+                        Text(
+                            text = "Attach subtitles from device storage",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = QuantumTextMuted
                         )
                     }
                 }
@@ -1369,6 +1574,48 @@ private fun TrackOptionRow(
             )
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun extractVideoQualityTracks(tracks: Tracks): List<VideoQualityTrackItem> {
+    val result = mutableListOf<VideoQualityTrackItem>()
+    tracks.groups.forEach { group ->
+        if (group.type == C.TRACK_TYPE_VIDEO) {
+            for (i in 0 until group.length) {
+                val format = group.getTrackFormat(i)
+                val h = format.height
+                val w = format.width
+                if (h <= 0) continue
+                val label = when {
+                    h >= 2160 -> "2160p • 4K UHD"
+                    h >= 1440 -> "1440p • QHD"
+                    h >= 1080 -> "1080p • Full HD"
+                    h >= 720 -> "720p • HD"
+                    h >= 480 -> "480p • SD"
+                    else -> "${h}p"
+                }
+                val bitrateMbps = if (format.bitrate > 0) {
+                    String.format(Locale.US, " • %.1f Mbps", format.bitrate / 1_000_000f)
+                } else {
+                    ""
+                }
+                val detail = if (w > 0) "${w}x${h}$bitrateMbps" else bitrateMbps.removePrefix(" • ").ifBlank { null }
+                result.add(
+                    VideoQualityTrackItem(
+                        group = group,
+                        trackIndex = i,
+                        label = label,
+                        detail = detail,
+                        height = h,
+                        isSelected = group.isTrackSelected(i)
+                    )
+                )
+            }
+        }
+    }
+    return result
+        .sortedByDescending { it.height }
+        .distinctBy { it.height }
 }
 
 @OptIn(UnstableApi::class)

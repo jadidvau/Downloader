@@ -10,6 +10,8 @@ import com.example.engine.VideoResolver
 import com.example.network.NetworkInterfaceManager
 import com.example.scheduler.DownloadScheduler
 import com.example.service.DownloadService
+import com.example.stream.StreamCatalogRepository
+import com.example.stream.StreamStore
 import com.example.updater.UpdateManager
 
 class QuantumApp : Application() {
@@ -35,6 +37,12 @@ class QuantumApp : Application() {
         private set
 
     lateinit var downloadScheduler: DownloadScheduler
+        private set
+
+    lateinit var streamStore: StreamStore
+        private set
+
+    lateinit var streamCatalogRepository: StreamCatalogRepository
         private set
 
     lateinit var updateManager: UpdateManager
@@ -81,6 +89,8 @@ class QuantumApp : Application() {
             startBatteryGuard()
             syncSchedule()
         }
+        streamStore = StreamStore(this)
+        streamCatalogRepository = StreamCatalogRepository(networkManager)
         updateManager = UpdateManager(this)
     }
 

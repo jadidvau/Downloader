@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Filter1
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -88,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.DownloadCategory
@@ -118,6 +120,8 @@ import com.example.ui.theme.QuantumSurfaceElevated
 import com.example.ui.theme.QuantumTextMuted
 import com.example.ui.theme.QuantumTextPrimary
 import com.example.ui.theme.QuantumTextSecondary
+import com.example.ui.stream.StreamColors
+import com.example.ui.stream.StreamViewModel
 import com.example.updater.UpdateUiState
 
 @Composable
@@ -140,15 +144,20 @@ fun QuantumDashboardScreen(
     val clipboardSuggestion by viewModel.clipboardSuggestion.collectAsStateWithLifecycle()
     val refreshLinkTarget by viewModel.refreshLinkTarget.collectAsStateWithLifecycle()
     val activeMediaState by viewModel.activeMediaState.collectAsStateWithLifecycle()
+    val streamViewModel: StreamViewModel = viewModel()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
 
     // Lazily mount WebView once the user visits Browser tab and keep it alive across tab switches
     var browserEverOpened by remember { mutableStateOf(false) }
+    var streamEverOpened by remember { mutableStateOf(false) }
     LaunchedEffect(selectedTab, pendingBrowserUrl) {
         if (selectedTab == AppTab.BROWSER || !pendingBrowserUrl.isNullOrBlank()) {
             browserEverOpened = true
+        }
+        if (selectedTab == AppTab.STREAM) {
+            streamEverOpened = true
         }
     }
 
@@ -157,15 +166,36 @@ fun QuantumDashboardScreen(
             snackbarHostState.showSnackbar(message)
         }
     }
+    LaunchedEffect(streamViewModel) {
+        streamViewModel.events.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
 
-    // Fullscreen / PiP built-in Media3 player overlay
+    // Fullscreen / PiP built-in Media3 player overlay (handles both local downloads & Stream Hub)
     if (activeMediaState != null) {
+        val currentMedia = activeMediaState!!
+        val streamReq = currentMedia.streamRequest
         QuantumPlayerScreen(
-            item = activeMediaState!!.item,
-            mediaUri = activeMediaState!!.uri,
+            item = currentMedia.item,
+            mediaUri = currentMedia.uri,
             isInPipMode = isInPipMode,
             onOpenExternally = viewModel::openMediaExternally,
             onClose = viewModel::closePlayer,
+            initialPositionMs = streamReq?.initialPositionMs ?: 0L,
+            streamMimeTypeHint = streamReq?.streamType?.mimeType,
+            onSaveWatchProgress = if (streamReq != null) {
+                { pos, dur ->
+                    streamViewModel.saveWatchProgress(
+                        item = streamReq.item,
+                        resolvedUrl = streamReq.resolvedUrl,
+                        positionMs = pos,
+                        durationMs = dur
+                    )
+                }
+            } else {
+                null
+            },
             modifier = Modifier.fillMaxSize()
         )
         return
@@ -176,7 +206,7 @@ fun QuantumDashboardScreen(
         updateState is UpdateUiState.PermissionRequired
 
     Scaffold(
-        containerColor = QuantumObsidian,
+        containerColor = if (selectedTab == AppTab.STREAM) StreamColors.Canvas else QuantumObsidian,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = {
             SnackbarHost(hostState = snackbarHostState) { data ->
@@ -361,6 +391,35 @@ fun QuantumDashboardScreen(
                 }
             }
 
+            // Netflix-Inspired Quantum Stream Hub Tab
+            if (streamEverOpened) {
+                val streamVisible = selectedTab == AppTab.STREAM
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(if (streamVisible) 1f else 0f)
+                        .alpha(if (streamVisible) 1f else 0f)
+                ) {
+                    QuantumStreamScreen(
+                        streamViewModel = streamViewModel,
+                        onPlayStream = { item, url, type, resumePos ->
+                            viewModel.openStreamPlayer(item, url, type, resumePos)
+                        },
+                        onDownloadOffline = { item, url ->
+                            viewModel.downloadStreamOffline(item, url)
+                        },
+                        onShareStream = { item, url ->
+                            viewModel.shareStreamLink(item, url)
+                        },
+                        onOpenSettings = { viewModel.setSettingsVisible(true) },
+                        onShowMessage = { msg ->
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            viewModel.onStreamInfoHint(msg)
+                        }
+                    )
+                }
+            }
+
             // Built-in Google-Powered Quantum Browser Tab (kept alive in memory across switches)
             if (browserEverOpened) {
                 val browserVisible = selectedTab == AppTab.BROWSER
@@ -474,15 +533,21 @@ private fun QuantumBottomNavBar(
     activeDownloadCount: Int,
     onSelectTab: (AppTab) -> Unit
 ) {
+    val isStreamActive = selectedTab == AppTab.STREAM
+    val barBg = if (isStreamActive) StreamColors.Canvas else QuantumObsidian
+    val dividerColor = if (isStreamActive) StreamColors.HairlineBorder else QuantumBorder
+    val activeIndicator = if (isStreamActive) StreamColors.Crimson.copy(alpha = 0.22f) else ElectricViolet.copy(alpha = 0.24f)
+    val inactiveTint = if (isStreamActive) StreamColors.TextSecondary else QuantumTextMuted
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(QuantumBorder)
+                .background(dividerColor)
         )
         NavigationBar(
-            containerColor = QuantumObsidian,
+            containerColor = barBg,
             contentColor = QuantumTextPrimary,
             tonalElevation = 0.dp
         ) {
@@ -494,7 +559,7 @@ private fun QuantumBottomNavBar(
                         BadgedBox(
                             badge = {
                                 Badge(
-                                    containerColor = ElectricViolet,
+                                    containerColor = if (isStreamActive) StreamColors.Crimson else ElectricViolet,
                                     contentColor = QuantumTextPrimary
                                 ) {
                                     Text(
@@ -529,11 +594,36 @@ private fun QuantumBottomNavBar(
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = QuantumTextPrimary,
                     selectedTextColor = QuantumTextPrimary,
-                    indicatorColor = ElectricViolet.copy(alpha = 0.24f),
-                    unselectedIconColor = QuantumTextMuted,
-                    unselectedTextColor = QuantumTextMuted
+                    indicatorColor = activeIndicator,
+                    unselectedIconColor = inactiveTint,
+                    unselectedTextColor = inactiveTint
                 ),
                 modifier = Modifier.testTag("nav_tab_downloads")
+            )
+
+            NavigationBarItem(
+                selected = selectedTab == AppTab.STREAM,
+                onClick = { onSelectTab(AppTab.STREAM) },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = stringResource(R.string.nav_stream)
+                    )
+                },
+                label = {
+                    Text(
+                        text = stringResource(R.string.nav_stream),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = QuantumTextPrimary,
+                    selectedTextColor = QuantumTextPrimary,
+                    indicatorColor = activeIndicator,
+                    unselectedIconColor = inactiveTint,
+                    unselectedTextColor = inactiveTint
+                ),
+                modifier = Modifier.testTag("nav_tab_stream")
             )
 
             NavigationBarItem(
@@ -554,9 +644,9 @@ private fun QuantumBottomNavBar(
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = QuantumTextPrimary,
                     selectedTextColor = QuantumTextPrimary,
-                    indicatorColor = ElectricViolet.copy(alpha = 0.24f),
-                    unselectedIconColor = QuantumTextMuted,
-                    unselectedTextColor = QuantumTextMuted
+                    indicatorColor = activeIndicator,
+                    unselectedIconColor = inactiveTint,
+                    unselectedTextColor = inactiveTint
                 ),
                 modifier = Modifier.testTag("nav_tab_browser")
             )

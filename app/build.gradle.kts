@@ -130,7 +130,7 @@ dependencies {
   // implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
-  // implementation(libs.coil.compose)
+  implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // implementation(libs.firebase.firestore)
@@ -150,6 +150,8 @@ dependencies {
   implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
   // Built-in Media3 ExoPlayer video/audio player & WorkManager night scheduler
   implementation("androidx.media3:media3-exoplayer:1.5.1")
+  implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+  implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
   implementation("androidx.media3:media3-ui:1.5.1")
   implementation("androidx.work:work-runtime-ktx:2.10.0")
   // implementation(libs.play.services.location)

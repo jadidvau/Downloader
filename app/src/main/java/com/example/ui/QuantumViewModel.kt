@@ -26,6 +26,9 @@ import com.example.engine.VideoResolver
 import com.example.network.NetworkTelemetry
 import com.example.network.SpeedHistory
 import com.example.service.DownloadService
+import com.example.stream.StreamItem
+import com.example.stream.StreamPlaybackRequest
+import com.example.stream.StreamType
 import com.example.ui.components.QualityPickerUiState
 import com.example.updater.ReleaseInfo
 import com.example.updater.UpdateUiState
@@ -44,6 +47,7 @@ import java.io.File
 
 enum class AppTab(val label: String) {
     DOWNLOADS("Downloads"),
+    STREAM("Stream"),
     BROWSER("Browser")
 }
 
@@ -60,7 +64,8 @@ data class ClipboardSuggestion(
 
 data class ActiveMediaState(
     val item: DownloadEntity,
-    val uri: Uri
+    val uri: Uri,
+    val streamRequest: StreamPlaybackRequest? = null
 )
 
 data class DashboardUiState(
@@ -666,6 +671,78 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
             .onFailure {
                 _events.tryEmit("No app installed to open ${item.fileName}")
             }
+    }
+
+    fun openStreamPlayer(
+        item: StreamItem,
+        resolvedUrl: String,
+        streamType: StreamType,
+        initialPositionMs: Long = 0L
+    ) {
+        val uri = runCatching { Uri.parse(resolvedUrl) }.getOrNull() ?: return
+        val fakeEntity = DownloadEntity(
+            id = -(item.id.hashCode().toLong().let { if (it == 0L) 1L else kotlin.math.abs(it) }),
+            url = resolvedUrl,
+            fileName = item.title,
+            mimeType = streamType.mimeType ?: "video/mp4",
+            status = DownloadStatus.COMPLETED.name
+        )
+        _activeMediaState.value = ActiveMediaState(
+            item = fakeEntity,
+            uri = uri,
+            streamRequest = StreamPlaybackRequest(
+                item = item,
+                resolvedUrl = resolvedUrl,
+                streamType = streamType,
+                initialPositionMs = initialPositionMs
+            )
+        )
+    }
+
+    fun downloadStreamOffline(item: StreamItem, resolvedUrl: String) {
+        val ext = when (StreamType.inferFromUrl(resolvedUrl)) {
+            StreamType.HLS -> "m3u8"
+            StreamType.DASH -> "mpd"
+            StreamType.MP4 -> "mp4"
+        }
+        if (ext != "mp4") {
+            // Route HLS/DASH adaptive streams through the yt-dlp + FFmpeg resolver when available
+            resolveVideoUrl(resolvedUrl)
+            _events.tryEmit("Opening ${item.title} in Video Resolver for offline muxing")
+            return
+        }
+        val safeTitle = item.title
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .trim()
+            .take(80)
+            .ifBlank { "quantum_stream" }
+        val fileName = if (safeTitle.endsWith(".mp4", ignoreCase = true)) safeTitle else "$safeTitle.mp4"
+        DownloadService.startDownload(
+            context = app,
+            url = resolvedUrl,
+            headers = DownloadRequestHeaders(
+                contentDisposition = "attachment; filename=\"$fileName\"",
+                mimeType = "video/mp4"
+            )
+        )
+        _events.tryEmit("Downloading ${item.title} for offline playback")
+    }
+
+    fun shareStreamLink(item: StreamItem, url: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, item.title)
+            putExtra(Intent.EXTRA_TEXT, "${item.title}\n$url")
+        }
+        val chooser = Intent.createChooser(intent, "Share ${item.title}").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { app.startActivity(chooser) }
+            .onFailure { _events.tryEmit("Unable to share link") }
+    }
+
+    fun onStreamInfoHint(message: String) {
+        _events.tryEmit(message)
     }
 
     fun closePlayer() {

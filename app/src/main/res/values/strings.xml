@@ -59,4 +59,18 @@
     <string name="cd_scheduler_toggle">Toggle night download scheduler</string>
     <string name="cd_wifi_only_toggle">Toggle Wi-Fi only scheduled downloads</string>
     <string name="cd_low_battery_toggle">Toggle low battery guard</string>
+    <string name="nav_stream">Stream</string>
+    <string name="cd_stream_search">Search streams</string>
+    <string name="cd_stream_sources">Manage stream sources</string>
+    <string name="cd_stream_profile">Open settings</string>
+    <string name="cd_stream_play">Play stream</string>
+    <string name="cd_stream_my_list">Toggle My List</string>
+    <string name="cd_stream_info">Open stream details</string>
+    <string name="cd_stream_download_offline">Download for offline viewing</string>
+    <string name="cd_stream_share">Share stream link</string>
+    <string name="cd_stream_remove_source">Remove custom source</string>
+    <string name="cd_stream_refresh_sources">Refresh custom sources</string>
+    <string name="cd_stream_remove_progress">Remove from Continue Watching</string>
+    <string name="cd_player_quality">Select video quality</string>
+    <string name="cd_player_load_subtitle">Load external subtitle file</string>
 </resources>
