@@ -1,6 +1,7 @@
 package com.example.ui.stream
 
 import android.app.Application
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -14,8 +15,10 @@ import com.example.stream.CustomStreamSource
 import com.example.stream.InstalledAddon
 import com.example.stream.ResolvedAddonStream
 import com.example.stream.StreamItem
+import com.example.stream.StreamSubTab
 import com.example.stream.StreamType
 import com.example.stream.WatchProgress
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,9 +29,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
+@Immutable
 data class StreamUiState(
+    val activeSubTab: StreamSubTab = StreamSubTab.HOME,
     val featuredItem: StreamItem? = null,
     val top10: List<StreamItem> = emptyList(),
     val popularMovies: List<StreamItem> = emptyList(),
@@ -45,6 +51,15 @@ data class StreamUiState(
     val isLoadingNextPage: Boolean = false,
     val selectedCatalogPage: Int = 0,
     val canLoadMoreSelectedCatalog: Boolean = true,
+    // Shiopa-style Discover Wall state (unlimited skip-based pagination)
+    val discoverItems: List<StreamItem> = emptyList(),
+    val filteredDiscoverItems: List<StreamItem> = emptyList(),
+    val discoverFilterQuery: String = "",
+    val discoverMediaType: String = "all",
+    val discoverSkipOffset: Int = 0,
+    val isLoadingDiscover: Boolean = false,
+    val isLoadingMoreDiscover: Boolean = false,
+    val canLoadMoreDiscover: Boolean = true,
     val customItems: List<StreamItem> = emptyList(),
     val myList: List<StreamItem> = emptyList(),
     val continueWatching: List<WatchProgress> = emptyList(),
@@ -72,7 +87,7 @@ data class StreamUiState(
         get() = installedAddons.count { it.isEnabled }
 
     val allLoadedItems: List<StreamItem>
-        get() = (selectedCatalogItems + popularMovies + popularSeries + topRatedMovies + customItems + top10 + classicCinema + sciFiMystery + documentaries)
+        get() = (selectedCatalogItems + discoverItems + popularMovies + popularSeries + topRatedMovies + customItems + top10 + classicCinema + sciFiMystery + documentaries)
             .distinctBy { it.id }
 }
 
@@ -91,9 +106,12 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var selectedCatalogJob: Job? = null
+    private var discoverLoadJob: Job? = null
+    private var discoverFilterJob: Job? = null
     private var loadedSourcesSnapshot: List<CustomStreamSource> = emptyList()
     private var loadedAddonsKey: String = ""
     private var restoredCatalogId: String? = null
+    private var discoverStaleHits: Int = 0
 
     init {
         viewModelScope.launch {
@@ -164,6 +182,173 @@ class StreamViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             refreshCatalog(forceRefresh = false, showSpinner = cached == null)
+        }
+        // Warm Discover Wall silently so switching to Discover is instant
+        viewModelScope.launch {
+            loadDiscoverInitial(mediaType = "all", forceRefresh = false)
+        }
+    }
+
+    fun selectSubTab(tab: StreamSubTab) {
+        _uiState.update { it.copy(activeSubTab = tab) }
+        if (tab == StreamSubTab.DISCOVER && _uiState.value.discoverItems.isEmpty() && !_uiState.value.isLoadingDiscover) {
+            loadDiscoverInitial(_uiState.value.discoverMediaType, forceRefresh = false)
+        }
+    }
+
+    fun selectDiscoverMediaType(mediaType: String) {
+        if (_uiState.value.discoverMediaType == mediaType && _uiState.value.discoverItems.isNotEmpty()) return
+        _uiState.update {
+            it.copy(
+                discoverMediaType = mediaType,
+                discoverSkipOffset = 0,
+                canLoadMoreDiscover = true
+            )
+        }
+        loadDiscoverInitial(mediaType, forceRefresh = false)
+    }
+
+    fun updateDiscoverFilterQuery(query: String) {
+        _uiState.update { it.copy(discoverFilterQuery = query) }
+        recomputeDiscoverFilter()
+    }
+
+    fun refreshDiscoverWall() {
+        loadDiscoverInitial(_uiState.value.discoverMediaType, forceRefresh = true)
+    }
+
+    private fun loadDiscoverInitial(mediaType: String, forceRefresh: Boolean) {
+        discoverLoadJob?.cancel()
+        discoverStaleHits = 0
+        discoverLoadJob = viewModelScope.launch {
+            val cached = if (!forceRefresh) repo.loadDiscoverWallCached(mediaType) else null
+            if (cached != null && cached.items.isNotEmpty()) {
+                prefetchRowPosters(cached.items, startIndex = 0, count = 12)
+                _uiState.update {
+                    it.copy(
+                        discoverItems = cached.items,
+                        discoverSkipOffset = 0,
+                        isLoadingDiscover = false,
+                        canLoadMoreDiscover = true
+                    )
+                }
+                recomputeDiscoverFilter()
+                if (!cached.isStale) return@launch
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isLoadingDiscover = true,
+                        discoverItems = emptyList(),
+                        filteredDiscoverItems = emptyList()
+                    )
+                }
+            }
+
+            runCatching {
+                repo.loadDiscoverWallPage(
+                    mediaType = mediaType,
+                    skip = 0,
+                    forceRefresh = forceRefresh || cached?.isStale == true
+                )
+            }.onSuccess { items ->
+                val deduped = withContext(Dispatchers.Default) {
+                    items.distinctBy { it.id }
+                }
+                prefetchRowPosters(deduped, startIndex = 0, count = 12)
+                _uiState.update {
+                    it.copy(
+                        discoverItems = deduped,
+                        discoverSkipOffset = 0,
+                        isLoadingDiscover = false,
+                        canLoadMoreDiscover = deduped.isNotEmpty()
+                    )
+                }
+                recomputeDiscoverFilter()
+            }.onFailure {
+                _uiState.update { it.copy(isLoadingDiscover = false) }
+            }
+        }
+    }
+
+    fun loadNextDiscoverPage() {
+        val state = _uiState.value
+        if (state.discoverFilterQuery.isNotBlank()) return
+        if (state.isLoadingDiscover || state.isLoadingMoreDiscover || !state.canLoadMoreDiscover) return
+
+        val nextOffset = state.discoverSkipOffset + 20
+        val mediaType = state.discoverMediaType
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreDiscover = true) }
+            runCatching {
+                repo.loadDiscoverWallPage(mediaType = mediaType, skip = nextOffset)
+            }.onSuccess { more ->
+                if (more.isEmpty()) {
+                    _uiState.update { it.copy(isLoadingMoreDiscover = false, canLoadMoreDiscover = false) }
+                    return@onSuccess
+                }
+                val merged = withContext(Dispatchers.Default) {
+                    (_uiState.value.discoverItems + more).distinctBy { it.id }
+                }
+                val addedCount = merged.size - _uiState.value.discoverItems.size
+                if (addedCount == 0) {
+                    discoverStaleHits++
+                } else {
+                    discoverStaleHits = 0
+                }
+                val startPrefetch = _uiState.value.discoverItems.size
+                prefetchRowPosters(merged, startIndex = startPrefetch, count = 9)
+                _uiState.update {
+                    it.copy(
+                        discoverItems = merged,
+                        discoverSkipOffset = nextOffset,
+                        isLoadingMoreDiscover = false,
+                        canLoadMoreDiscover = discoverStaleHits < 3
+                    )
+                }
+                recomputeDiscoverFilter()
+            }.onFailure {
+                _uiState.update { it.copy(isLoadingMoreDiscover = false) }
+            }
+        }
+    }
+
+    private fun recomputeDiscoverFilter() {
+        discoverFilterJob?.cancel()
+        discoverFilterJob = viewModelScope.launch {
+            val state = _uiState.value
+            val query = state.discoverFilterQuery.trim()
+            val pool = if (query.isNotEmpty()) {
+                withContext(Dispatchers.Default) {
+                    (state.discoverItems + state.allLoadedItems).distinctBy { it.id }
+                }
+            } else {
+                state.discoverItems
+            }
+            val filtered = repo.filterItemsOffMain(
+                items = pool,
+                query = query,
+                mediaType = state.discoverMediaType
+            )
+            _uiState.update { it.copy(filteredDiscoverItems = filtered) }
+        }
+    }
+
+    fun prefetchRowPosters(items: List<StreamItem>, startIndex: Int = 0, count: Int = 9) {
+        if (items.isEmpty()) return
+        val safeStart = startIndex.coerceIn(0, items.lastIndex)
+        val safeEnd = (safeStart + count).coerceAtMost(items.size)
+        val loader = app.imageLoader
+        for (i in safeStart until safeEnd) {
+            val url = items[i].posterUrl
+            if (url.isBlank()) continue
+            val request = ImageRequest.Builder(app)
+                .data(url)
+                .size(300, 450)
+                .allowRgb565(true)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .build()
+            loader.enqueue(request)
         }
     }
 

@@ -282,7 +282,9 @@ class AddonManager(
         val body = runCatching { target.readText() }.getOrNull().orEmpty()
         if (body.isBlank()) return@withContext null
         val isStale = (System.currentTimeMillis() - target.lastModified()) > CACHE_TTL_MS
-        val items = runCatching { parseCatalogBody(body, addon, type) }.getOrDefault(emptyList())
+        val items = withContext(Dispatchers.Default) {
+            runCatching { parseCatalogBody(body, addon, type) }.getOrDefault(emptyList())
+        }
         if (items.isEmpty()) null else CachedCatalogResult(items = items, isStale = isStale)
     }
 
@@ -301,7 +303,9 @@ class AddonManager(
         val useCache = !forceRefresh
         runCatching {
             val body = executeGet(url, forceRefresh = !useCache, customCacheKey = cacheKey)
-            parseCatalogBody(body, addon, type)
+            withContext(Dispatchers.Default) {
+                parseCatalogBody(body, addon, type)
+            }
         }.getOrDefault(emptyList())
     }
 

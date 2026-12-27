@@ -402,6 +402,9 @@ fun QuantumDashboardScreen(
                 ) {
                     QuantumStreamScreen(
                         streamViewModel = streamViewModel,
+                        downloadsCount = state.downloads.size,
+                        onOpenDownloads = { viewModel.selectTab(AppTab.DOWNLOADS) },
+                        onCheckForUpdates = viewModel::checkForUpdatesManually,
                         onPlayStream = { item, url, type, resumePos ->
                             viewModel.openStreamPlayer(item, url, type, resumePos)
                         },

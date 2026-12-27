@@ -129,6 +129,8 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -154,6 +156,12 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val QUALITY_PRESET_CAPS = listOf(
+    "4K" to Pair(3840, 2160),
+    "1080p" to Pair(1920, 1080),
+    "720p" to Pair(1280, 720),
+    "480p" to Pair(854, 480)
+)
 
 private enum class AspectRatioMode(val label: String, val resizeMode: Int) {
     FIT("FIT", AspectRatioFrameLayout.RESIZE_MODE_FIT),
@@ -231,6 +239,7 @@ fun QuantumPlayerScreen(
     // Available video quality, audio & subtitle tracks from Media3
     var videoQualityTracks by remember { mutableStateOf<List<VideoQualityTrackItem>>(emptyList()) }
     var autoQualitySelected by remember { mutableStateOf(true) }
+    var manualQualityCapLabel by remember { mutableStateOf<String?>(null) }
     var audioTracks by remember { mutableStateOf<List<MediaTrackItem>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<MediaTrackItem>>(emptyList()) }
     var subtitlesDisabled by remember { mutableStateOf(false) }
@@ -294,17 +303,28 @@ fun QuantumPlayerScreen(
         DefaultBandwidthMeter.Builder(context).build()
     }
 
+    val trackSelector = remember(context) {
+        DefaultTrackSelector(context, AdaptiveTrackSelection.Factory()).apply {
+            parameters = buildUponParameters()
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setExceedVideoConstraintsIfNecessary(false)
+                .build()
+        }
+    }
+
     val exoPlayer = remember(mediaUri) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                10_000, // minBufferMs
-                45_000, // maxBufferMs
-                1_000,  // bufferForPlaybackMs
-                2_000   // bufferForPlaybackAfterRebufferMs
+                15_000, // minBufferMs — anti-buffering cushion for mobile data
+                60_000, // maxBufferMs — deep forward buffer without re-fetching
+                1_200,  // bufferForPlaybackMs — fast startup
+                2_500   // bufferForPlaybackAfterRebufferMs — quick stall recovery
             )
             .build()
         val appCache = (context.applicationContext as? QuantumApp)?.mediaCache
         val builder = ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
             .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
         if (isRemoteStream && appCache != null) {
@@ -1311,30 +1331,46 @@ fun QuantumPlayerScreen(
     if (showTrackSheet) {
         TrackSelectorSheet(
             videoQualityTracks = videoQualityTracks,
-            autoQualitySelected = autoQualitySelected,
+            autoQualitySelected = autoQualitySelected && manualQualityCapLabel == null,
+            manualQualityCapLabel = manualQualityCapLabel,
             audioTracks = audioTracks,
             subtitleTracks = subtitleTracks,
             subtitlesDisabled = subtitlesDisabled,
             hasExternalSubtitle = externalSubtitleUri != null,
             onSelectAutoQuality = {
-                val params = exoPlayer.trackSelectionParameters.buildUpon()
+                val params = trackSelector.buildUponParameters()
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                     .clearVideoSizeConstraints()
+                    .setMaxVideoBitrate(Int.MAX_VALUE)
                     .build()
-                exoPlayer.trackSelectionParameters = params
+                trackSelector.parameters = params
                 autoQualitySelected = true
+                manualQualityCapLabel = null
+                showTrackSheet = false
+                interactionTick++
+            },
+            onSelectQualityPreset = { label, maxW, maxH ->
+                val params = trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(maxW, maxH)
+                    .build()
+                trackSelector.parameters = params
+                autoQualitySelected = false
+                manualQualityCapLabel = label
                 showTrackSheet = false
                 interactionTick++
             },
             onSelectQuality = { quality ->
-                val params = exoPlayer.trackSelectionParameters.buildUpon()
+                val params = trackSelector.buildUponParameters()
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .clearVideoSizeConstraints()
                     .setOverrideForType(
                         TrackSelectionOverride(quality.group.mediaTrackGroup, quality.trackIndex)
                     )
                     .build()
-                exoPlayer.trackSelectionParameters = params
+                trackSelector.parameters = params
                 autoQualitySelected = false
+                manualQualityCapLabel = null
                 showTrackSheet = false
                 interactionTick++
             },
@@ -1391,11 +1427,13 @@ fun QuantumPlayerScreen(
 private fun TrackSelectorSheet(
     videoQualityTracks: List<VideoQualityTrackItem>,
     autoQualitySelected: Boolean,
+    manualQualityCapLabel: String?,
     audioTracks: List<MediaTrackItem>,
     subtitleTracks: List<MediaTrackItem>,
     subtitlesDisabled: Boolean,
     hasExternalSubtitle: Boolean,
     onSelectAutoQuality: () -> Unit,
+    onSelectQualityPreset: (label: String, maxW: Int, maxH: Int) -> Unit,
     onSelectQuality: (VideoQualityTrackItem) -> Unit,
     onSelectAudio: (MediaTrackItem) -> Unit,
     onSelectSubtitle: (MediaTrackItem) -> Unit,
@@ -1438,46 +1476,82 @@ private fun TrackSelectorSheet(
                 }
             }
 
-            // Video Quality Section
-            if (videoQualityTracks.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.HighQuality,
-                        contentDescription = null,
-                        tint = ElectricVioletSoft,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "VIDEO QUALITY",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            letterSpacing = 0.8.sp
-                        ),
-                        color = QuantumTextMuted
-                    )
+            // Video Quality Section (Auto Adaptive + Manual Cap Presets + Detected Stream Tracks)
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.HighQuality,
+                    contentDescription = null,
+                    tint = ElectricVioletSoft,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "VIDEO QUALITY",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        letterSpacing = 0.8.sp
+                    ),
+                    color = QuantumTextMuted
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TrackOptionRow(
+                    label = "Auto (Adaptive)",
+                    subtitle = "Picks highest smooth quality for your bandwidth",
+                    selected = autoQualitySelected && manualQualityCapLabel == null,
+                    onClick = onSelectAutoQuality
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    QUALITY_PRESET_CAPS.forEach { (presetLabel, dims) ->
+                        val selected = manualQualityCapLabel == presetLabel
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) ElectricViolet.copy(alpha = 0.2f) else QuantumSurfaceElevated
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) ElectricViolet else QuantumBorder,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSelectQualityPreset(presetLabel, dims.first, dims.second) }
+                                .padding(vertical = 10.dp)
+                                .testTag("player_quality_preset_$presetLabel")
+                        ) {
+                            Text(
+                                text = presetLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (selected) QuantumTextPrimary else QuantumTextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TrackOptionRow(
-                        label = "Auto (Adaptive)",
-                        subtitle = "Best quality for your current speed",
-                        selected = autoQualitySelected,
-                        onClick = onSelectAutoQuality
-                    )
+                if (videoQualityTracks.isNotEmpty()) {
                     videoQualityTracks.forEach { q ->
                         TrackOptionRow(
                             label = q.label,
                             subtitle = q.detail,
-                            selected = !autoQualitySelected && q.isSelected,
+                            selected = !autoQualitySelected && manualQualityCapLabel == null && q.isSelected,
                             onClick = { onSelectQuality(q) }
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
-                HorizontalDivider(color = QuantumBorder)
             }
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(color = QuantumBorder)
 
             Spacer(modifier = Modifier.height(14.dp))
 

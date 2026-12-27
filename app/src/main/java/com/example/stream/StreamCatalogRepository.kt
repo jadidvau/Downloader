@@ -82,6 +82,106 @@ class StreamCatalogRepository(
         return if (page == 0 && fetched.size > pageSize) fetched.take(pageSize) else fetched
     }
 
+    suspend fun loadDiscoverWallCached(mediaType: String): CachedCatalogResult? {
+        val addons = addonManager.getCurrentAddons().filter { it.isEnabled }
+        val cinemeta = addons.firstOrNull { it.id == AddonManager.CINEMETA_ID } ?: return null
+        return when (mediaType) {
+            "movie" -> addonManager.readCachedCatalog(cinemeta, "movie", "top", skip = 0)
+            "series" -> addonManager.readCachedCatalog(cinemeta, "series", "top", skip = 0)
+            else -> coroutineScope {
+                val movDef = async { addonManager.readCachedCatalog(cinemeta, "movie", "top", skip = 0) }
+                val serDef = async { addonManager.readCachedCatalog(cinemeta, "series", "top", skip = 0) }
+                val mov = movDef.await()
+                val ser = serDef.await()
+                val combined = withContext(Dispatchers.Default) {
+                    interleaveLists(mov?.items.orEmpty(), ser?.items.orEmpty())
+                }
+                if (combined.isEmpty()) null
+                else CachedCatalogResult(
+                    items = combined,
+                    isStale = (mov?.isStale ?: true) || (ser?.isStale ?: true)
+                )
+            }
+        }
+    }
+
+    suspend fun loadDiscoverWallPage(
+        mediaType: String,
+        skip: Int,
+        forceRefresh: Boolean = false
+    ): List<StreamItem> = coroutineScope {
+        val addons = addonManager.getCurrentAddons().filter { it.isEnabled }
+        val cinemeta = addons.firstOrNull { it.id == AddonManager.CINEMETA_ID } ?: return@coroutineScope emptyList()
+        when (mediaType) {
+            "movie" -> addonManager.fetchCatalog(
+                addon = cinemeta,
+                type = "movie",
+                catalogId = "top",
+                skip = skip,
+                forceRefresh = forceRefresh
+            )
+            "series" -> addonManager.fetchCatalog(
+                addon = cinemeta,
+                type = "series",
+                catalogId = "top",
+                skip = skip,
+                forceRefresh = forceRefresh
+            )
+            else -> {
+                val movDef = async {
+                    addonManager.fetchCatalog(
+                        addon = cinemeta,
+                        type = "movie",
+                        catalogId = "top",
+                        skip = skip,
+                        forceRefresh = forceRefresh
+                    )
+                }
+                val serDef = async {
+                    addonManager.fetchCatalog(
+                        addon = cinemeta,
+                        type = "series",
+                        catalogId = "top",
+                        skip = skip,
+                        forceRefresh = forceRefresh
+                    )
+                }
+                val mov = movDef.await()
+                val ser = serDef.await()
+                withContext(Dispatchers.Default) {
+                    interleaveLists(mov, ser)
+                }
+            }
+        }
+    }
+
+    suspend fun filterItemsOffMain(
+        items: List<StreamItem>,
+        query: String,
+        mediaType: String = "all"
+    ): List<StreamItem> = withContext(Dispatchers.Default) {
+        val trimmed = query.trim()
+        items.filter { item ->
+            val typeOk = mediaType == "all" || item.mediaType.equals(mediaType, ignoreCase = true)
+            val queryOk = trimmed.isEmpty() ||
+                item.title.contains(trimmed, ignoreCase = true) ||
+                item.genre.contains(trimmed, ignoreCase = true) ||
+                item.year.contains(trimmed, ignoreCase = true) ||
+                item.sourceLabel.contains(trimmed, ignoreCase = true)
+            typeOk && queryOk
+        }
+    }
+
+    private fun interleaveLists(first: List<StreamItem>, second: List<StreamItem>): List<StreamItem> {
+        val out = ArrayList<StreamItem>(first.size + second.size)
+        val maxLen = maxOf(first.size, second.size)
+        for (i in 0 until maxLen) {
+            if (i < first.size) out.add(first[i])
+            if (i < second.size) out.add(second[i])
+        }
+        return out.distinctBy { it.id }
+    }
+
     suspend fun loadCachedSnapshot(): StreamCatalogSnapshot? = coroutineScope {
         val addons = addonManager.getCurrentAddons().filter { it.isEnabled }
         val cinemeta = addons.firstOrNull { it.id == AddonManager.CINEMETA_ID } ?: return@coroutineScope null

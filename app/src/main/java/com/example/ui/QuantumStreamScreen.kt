@@ -1,5 +1,7 @@
 package com.example.ui
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,15 +73,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.stream.BuiltInCatalogs
 import com.example.stream.StreamItem
+import com.example.stream.StreamSubTab
 import com.example.stream.StreamType
 import com.example.stream.WatchProgress
 import com.example.ui.stream.AddonsScreen
 import com.example.ui.stream.CatalogPickerSheet
+import com.example.ui.stream.DiscoverPosterWall
 import com.example.ui.stream.ManageSourcesSheet
 import com.example.ui.stream.StreamColors
 import com.example.ui.stream.StreamDetailSheet
 import com.example.ui.stream.StreamPosterImage
+import com.example.ui.stream.StreamProfileView
 import com.example.ui.stream.StreamSearchOverlay
+import com.example.ui.stream.StreamSubTabPillBar
 import com.example.ui.stream.StreamViewModel
 import com.example.ui.stream.rememberStreamShimmerBrush
 
@@ -91,7 +97,10 @@ fun QuantumStreamScreen(
     onShareStream: (item: StreamItem, url: String) -> Unit,
     onOpenSettings: () -> Unit,
     onShowMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    downloadsCount: Int = 0,
+    onOpenDownloads: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {}
 ) {
     val uiState by streamViewModel.uiState.collectAsStateWithLifecycle()
     var showSearch by remember { mutableStateOf(false) }
@@ -128,13 +137,118 @@ fun QuantumStreamScreen(
             .fillMaxSize()
             .background(StreamColors.Canvas)
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 32.dp)
-        ) {
-            // Full-bleed Featured Hero Banner with Stremio-style Catalog Picker Dropdown
-            item(key = "hero_banner") {
-                FeaturedHeroBanner(
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Sleek Home | Discover | Profile Pill Switcher Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StreamColors.Canvas)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                StreamSubTabPillBar(
+                    selectedTab = uiState.activeSubTab,
+                    onSelectTab = streamViewModel::selectSubTab
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showAddons = true },
+                        modifier = Modifier.testTag("stream_addons_top_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (uiState.enabledAddonCount > 0) {
+                                    Badge(
+                                        containerColor = StreamColors.Crimson,
+                                        contentColor = StreamColors.TextPrimary
+                                    ) {
+                                        Text(
+                                            text = uiState.enabledAddonCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFeatureSettings = "tnum"
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = stringResource(R.string.cd_stream_addons),
+                                tint = StreamColors.TextPrimary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { showSearch = true },
+                        modifier = Modifier.testTag("stream_search_top_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = stringResource(R.string.cd_stream_search),
+                            tint = StreamColors.TextPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+            }
+
+            Crossfade(
+                targetState = uiState.activeSubTab,
+                animationSpec = tween(durationMillis = 180),
+                label = "stream_subtab_crossfade",
+                modifier = Modifier.weight(1f)
+            ) { activeTab ->
+                when (activeTab) {
+                    StreamSubTab.DISCOVER -> {
+                        DiscoverPosterWall(
+                            items = uiState.filteredDiscoverItems,
+                            totalLoadedCount = uiState.discoverItems.size,
+                            filterQuery = uiState.discoverFilterQuery,
+                            mediaType = uiState.discoverMediaType,
+                            isLoading = uiState.isLoadingDiscover,
+                            isLoadingMore = uiState.isLoadingMoreDiscover,
+                            canLoadMore = uiState.canLoadMoreDiscover,
+                            onFilterQueryChange = streamViewModel::updateDiscoverFilterQuery,
+                            onSelectMediaType = streamViewModel::selectDiscoverMediaType,
+                            onLoadMore = streamViewModel::loadNextDiscoverPage,
+                            onPrefetchAhead = { start, count ->
+                                streamViewModel.prefetchRowPosters(uiState.filteredDiscoverItems, start, count)
+                            },
+                            onRefresh = streamViewModel::refreshDiscoverWall,
+                            onSelectItem = openDetail,
+                            onOpenAddons = { showAddons = true }
+                        )
+                    }
+
+                    StreamSubTab.PROFILE -> {
+                        StreamProfileView(
+                            downloadsCount = downloadsCount,
+                            myList = uiState.myList,
+                            continueWatching = uiState.continueWatching,
+                            installedAddonsCount = uiState.installedAddons.size,
+                            enabledAddonsCount = uiState.enabledAddonCount,
+                            onOpenDownloads = onOpenDownloads,
+                            onOpenAddons = { showAddons = true },
+                            onOpenSettings = onOpenSettings,
+                            onCheckForUpdates = onCheckForUpdates,
+                            onSelectItem = openDetail,
+                            onPlayProgress = { progress -> playItem(progress.item, progress.positionMs) }
+                        )
+                    }
+
+                    StreamSubTab.HOME -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 32.dp)
+                        ) {
+                            // Full-bleed Featured Hero Banner with Stremio-style Catalog Picker Dropdown
+                            item(key = "hero_banner", contentType = "hero_banner") {
+                                FeaturedHeroBanner(
                     featured = uiState.featuredItem,
                     isLoading = uiState.isLoading,
                     isInMyList = uiState.featuredItem?.id in uiState.myListIds,
@@ -152,7 +266,7 @@ fun QuantumStreamScreen(
 
             // Dynamic Selected Catalog Carousel (shown when user picks any non-default catalog)
             if (uiState.selectedCatalog.id != BuiltInCatalogs.DEFAULT_ID) {
-                item(key = "selected_catalog_section") {
+                item(key = "selected_catalog_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(14.dp))
                     SectionHeader(
                         title = uiState.selectedCatalog.label,
@@ -185,7 +299,7 @@ fun QuantumStreamScreen(
 
             // Error banner if offline / catalogs unreachable
             if (!uiState.errorMessage.isNullOrBlank() && uiState.top10.isEmpty()) {
-                item(key = "catalog_error") {
+                item(key = "catalog_error", contentType = "error_banner") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -217,7 +331,7 @@ fun QuantumStreamScreen(
 
             // Continue Watching
             if (uiState.continueWatching.isNotEmpty()) {
-                item(key = "continue_watching_section") {
+                item(key = "continue_watching_section", contentType = "cw_section") {
                     Spacer(modifier = Modifier.height(14.dp))
                     SectionHeader(title = "Continue Watching")
                     Spacer(modifier = Modifier.height(10.dp))
@@ -225,7 +339,11 @@ fun QuantumStreamScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(uiState.continueWatching, key = { it.itemId }) { progress ->
+                        items(
+                            items = uiState.continueWatching,
+                            key = { it.itemId },
+                            contentType = { "cw_card" }
+                        ) { progress ->
                             ContinueWatchingCard(
                                 progress = progress,
                                 onPlay = { playItem(progress.item, progress.positionMs) },
@@ -237,7 +355,7 @@ fun QuantumStreamScreen(
             }
 
             // Top 10 Featured Row (Cinemeta high-res posters with stylized rank numerals)
-            item(key = "top10_section") {
+            item(key = "top10_section", contentType = "top10_section") {
                 Spacer(modifier = Modifier.height(22.dp))
                 SectionHeader(title = "Top 10 Featured")
                 Spacer(modifier = Modifier.height(10.dp))
@@ -248,7 +366,11 @@ fun QuantumStreamScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(uiState.top10, key = { _, it -> "top_${it.id}" }) { index, item ->
+                        itemsIndexed(
+                            items = uiState.top10,
+                            key = { _, it -> "top_${it.id}" },
+                            contentType = { _, _ -> "top10_card" }
+                        ) { index, item ->
                             Top10PosterCard(
                                 rank = index + 1,
                                 item = item,
@@ -261,7 +383,7 @@ fun QuantumStreamScreen(
 
             // Popular Movies (Cinemeta)
             if (uiState.popularMovies.isNotEmpty() || uiState.isLoading) {
-                item(key = "popular_movies_section") {
+                item(key = "popular_movies_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(22.dp))
                     SectionHeader(title = "Popular Movies", badge = "Cinemeta")
                     Spacer(modifier = Modifier.height(10.dp))
@@ -270,6 +392,9 @@ fun QuantumStreamScreen(
                     } else {
                         PosterCarouselRow(
                             items = uiState.popularMovies,
+                            onPrefetchAhead = { start ->
+                                streamViewModel.prefetchRowPosters(uiState.popularMovies, start, count = 6)
+                            },
                             onClickItem = openDetail
                         )
                     }
@@ -278,12 +403,15 @@ fun QuantumStreamScreen(
 
             // Popular Series (Cinemeta)
             if (uiState.popularSeries.isNotEmpty()) {
-                item(key = "popular_series_section") {
+                item(key = "popular_series_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(22.dp))
                     SectionHeader(title = "Popular Series", badge = "Cinemeta")
                     Spacer(modifier = Modifier.height(10.dp))
                     PosterCarouselRow(
                         items = uiState.popularSeries,
+                        onPrefetchAhead = { start ->
+                            streamViewModel.prefetchRowPosters(uiState.popularSeries, start, count = 6)
+                        },
                         onClickItem = openDetail
                     )
                 }
@@ -291,31 +419,41 @@ fun QuantumStreamScreen(
 
             // Top Rated Movies (Cinemeta IMDB)
             if (uiState.topRatedMovies.isNotEmpty()) {
-                item(key = "top_rated_movies_section") {
+                item(key = "top_rated_movies_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(22.dp))
                     SectionHeader(title = "Top Rated", badge = "IMDb")
                     Spacer(modifier = Modifier.height(10.dp))
                     PosterCarouselRow(
                         items = uiState.topRatedMovies,
+                        onPrefetchAhead = { start ->
+                            streamViewModel.prefetchRowPosters(uiState.topRatedMovies, start, count = 6)
+                        },
                         onClickItem = openDetail
                     )
                 }
             }
 
             // Extra rows from user-installed third-party Stremio catalog addons
-            items(uiState.extraAddonRows, key = { (title, _) -> "addon_row_$title" }) { (title, rowItems) ->
+            items(
+                items = uiState.extraAddonRows,
+                key = { (title, _) -> "addon_row_$title" },
+                contentType = { "carousel_section" }
+            ) { (title, rowItems) ->
                 Spacer(modifier = Modifier.height(22.dp))
                 SectionHeader(title = title)
                 Spacer(modifier = Modifier.height(10.dp))
                 PosterCarouselRow(
                     items = rowItems,
+                    onPrefetchAhead = { start ->
+                        streamViewModel.prefetchRowPosters(rowItems, start, count = 6)
+                    },
                     onClickItem = openDetail
                 )
             }
 
             // My List Row
             if (uiState.myList.isNotEmpty()) {
-                item(key = "my_list_section") {
+                item(key = "my_list_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(22.dp))
                     SectionHeader(title = "My List")
                     Spacer(modifier = Modifier.height(10.dp))
@@ -328,7 +466,7 @@ fun QuantumStreamScreen(
 
             // My Custom Sources Row
             if (uiState.customItems.isNotEmpty()) {
-                item(key = "custom_sources_section") {
+                item(key = "custom_sources_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(22.dp))
                     Row(
                         modifier = Modifier
@@ -358,14 +496,17 @@ fun QuantumStreamScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     PosterCarouselRow(
                         items = uiState.customItems,
-                        onClickItem = openDetail
+                        onClickItem = openDetail,
+                        onPrefetchAhead = { start ->
+                            streamViewModel.prefetchRowPosters(uiState.customItems, start, count = 6)
+                        }
                     )
                 }
             }
 
             // Expanded Public Domain Cinema (Internet Archive, rows=50)
             if (uiState.classicCinema.isNotEmpty() || uiState.isLoading) {
-                item(key = "classic_section") {
+                item(key = "classic_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(22.dp))
                     SectionHeader(title = "Free Public Domain Cinema", badge = "Direct MP4")
                     Spacer(modifier = Modifier.height(10.dp))
@@ -374,7 +515,10 @@ fun QuantumStreamScreen(
                     } else {
                         PosterCarouselRow(
                             items = uiState.classicCinema,
-                            onClickItem = openDetail
+                            onClickItem = openDetail,
+                            onPrefetchAhead = { start ->
+                                streamViewModel.prefetchRowPosters(uiState.classicCinema, start, count = 6)
+                            }
                         )
                     }
                 }
@@ -382,32 +526,38 @@ fun QuantumStreamScreen(
 
             // Sci-Fi & Mystery
             if (uiState.sciFiMystery.isNotEmpty()) {
-                item(key = "scifi_section") {
+                item(key = "scifi_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(22.dp))
                     SectionHeader(title = "Sci-Fi & Mystery", badge = "Archive")
                     Spacer(modifier = Modifier.height(10.dp))
                     PosterCarouselRow(
                         items = uiState.sciFiMystery,
-                        onClickItem = openDetail
+                        onClickItem = openDetail,
+                        onPrefetchAhead = { start ->
+                            streamViewModel.prefetchRowPosters(uiState.sciFiMystery, start, count = 6)
+                        }
                     )
                 }
             }
 
             // Documentaries
             if (uiState.documentaries.isNotEmpty()) {
-                item(key = "docs_section") {
+                item(key = "docs_section", contentType = "carousel_section") {
                     Spacer(modifier = Modifier.height(22.dp))
                     SectionHeader(title = "Documentaries", badge = "Archive")
                     Spacer(modifier = Modifier.height(10.dp))
                     PosterCarouselRow(
                         items = uiState.documentaries,
-                        onClickItem = openDetail
+                        onClickItem = openDetail,
+                        onPrefetchAhead = { start ->
+                            streamViewModel.prefetchRowPosters(uiState.documentaries, start, count = 6)
+                        }
                     )
                 }
             }
 
             // Addons & Playlists CTA Banner
-            item(key = "add_source_cta") {
+            item(key = "add_source_cta", contentType = "cta_banner") {
                 Spacer(modifier = Modifier.height(26.dp))
                 Row(
                     modifier = Modifier
@@ -448,6 +598,10 @@ fun QuantumStreamScreen(
                             tint = StreamColors.TextPrimary,
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+                }
+            }
+        }
                     }
                 }
             }
@@ -1113,11 +1267,15 @@ private fun PaginatedPosterCarouselRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(items, key = { it.id }) { item ->
+        items(
+            items = items,
+            key = { it.id },
+            contentType = { "poster_card" }
+        ) { item ->
             PosterCardTile(item = item, onClick = { onClickItem(item) })
         }
         if (isLoadingMore) {
-            item(key = "loading_more_spinner") {
+            item(key = "loading_more_spinner", contentType = "row_loader") {
                 Box(
                     modifier = Modifier
                         .width(64.dp)
@@ -1138,13 +1296,28 @@ private fun PaginatedPosterCarouselRow(
 @Composable
 private fun PosterCarouselRow(
     items: List<StreamItem>,
-    onClickItem: (StreamItem) -> Unit
+    onClickItem: (StreamItem) -> Unit,
+    onPrefetchAhead: (startIndex: Int) -> Unit = {}
 ) {
+    val listState = rememberLazyListState()
+    val lastVisible by remember {
+        derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+    }
+    LaunchedEffect(lastVisible, items.size) {
+        if (items.isNotEmpty()) {
+            onPrefetchAhead(lastVisible + 1)
+        }
+    }
     LazyRow(
+        state = listState,
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(items, key = { it.id }) { item ->
+        items(
+            items = items,
+            key = { it.id },
+            contentType = { "poster_card" }
+        ) { item ->
             PosterCardTile(item = item, onClick = { onClickItem(item) })
         }
     }

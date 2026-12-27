@@ -1,5 +1,13 @@
 package com.example.stream
 
+import androidx.compose.runtime.Immutable
+
+enum class StreamSubTab(val label: String) {
+    HOME("Home"),
+    DISCOVER("Discover"),
+    PROFILE("Profile")
+}
+
 enum class StreamType(val badge: String, val mimeType: String?) {
     MP4("MP4", "video/mp4"),
     HLS("HLS", "application/x-mpegURL"),
@@ -32,6 +40,7 @@ enum class CustomSourceType(val label: String, val hint: String) {
     )
 }
 
+@Immutable
 data class StreamItem(
     val id: String,
     val title: String,
@@ -56,6 +65,7 @@ data class StreamItem(
         get() = !directUrl.isNullOrBlank() || !archiveIdentifier.isNullOrBlank() || !imdbId.isNullOrBlank()
 }
 
+@Immutable
 data class CustomStreamSource(
     val id: String,
     val name: String,
@@ -65,6 +75,7 @@ data class CustomStreamSource(
     val addedAtMs: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class WatchProgress(
     val itemId: String,
     val item: StreamItem,
@@ -84,6 +95,7 @@ data class StreamPlaybackRequest(
     val initialPositionMs: Long = 0L
 )
 
+@Immutable
 data class AddonCatalogRef(
     val type: String,
     val id: String,
@@ -91,6 +103,7 @@ data class AddonCatalogRef(
     val supportsSearch: Boolean = false
 )
 
+@Immutable
 data class InstalledAddon(
     val id: String,
     val name: String,
@@ -116,6 +129,7 @@ data class InstalledAddon(
         get() = resources.any { it.equals("stream", ignoreCase = true) }
 }
 
+@Immutable
 data class ResolvedAddonStream(
     val addonId: String,
     val addonName: String,
@@ -127,6 +141,7 @@ data class ResolvedAddonStream(
     val isExternal: Boolean = false
 )
 
+@Immutable
 data class CatalogOption(
     val id: String,
     val label: String,

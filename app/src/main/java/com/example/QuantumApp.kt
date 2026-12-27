@@ -101,8 +101,8 @@ class QuantumApp : Application(), ImageLoaderFactory {
             .build()
 
         mediaCache = runCatching {
-            val cacheDir = File(cacheDir, "quantum_media_cache").apply { mkdirs() }
-            val evictor = LeastRecentlyUsedCacheEvictor(100L * 1024L * 1024L)
+            val cacheDir = File(cacheDir, "stream_cache").apply { mkdirs() }
+            val evictor = LeastRecentlyUsedCacheEvictor(150L * 1024L * 1024L)
             SimpleCache(cacheDir, evictor, StandaloneDatabaseProvider(this))
         }.getOrNull()
 
