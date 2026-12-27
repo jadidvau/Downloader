@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -46,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.stream.BuiltInCatalogs
+import com.example.stream.StreamCacheProvider
 import com.example.stream.StreamItem
 import com.example.stream.StreamSubTab
 import com.example.stream.StreamType
@@ -100,7 +103,8 @@ fun QuantumStreamScreen(
     modifier: Modifier = Modifier,
     downloadsCount: Int = 0,
     onOpenDownloads: () -> Unit = {},
-    onCheckForUpdates: () -> Unit = {}
+    onCheckForUpdates: () -> Unit = {},
+    onSearchInBrowser: (String) -> Unit = {}
 ) {
     val uiState by streamViewModel.uiState.collectAsStateWithLifecycle()
     var showSearch by remember { mutableStateOf(false) }
@@ -108,6 +112,8 @@ fun QuantumStreamScreen(
     var showSourcesSheet by remember { mutableStateOf(false) }
     var showCatalogPicker by remember { mutableStateOf(false) }
     var selectedDetailItem by remember { mutableStateOf<StreamItem?>(null) }
+    var missingSourceItem by remember { mutableStateOf<StreamItem?>(null) }
+    var missingSourceReason by remember { mutableStateOf<String?>(null) }
 
     val openDetail: (StreamItem) -> Unit = { item ->
         selectedDetailItem = item
@@ -119,16 +125,26 @@ fun QuantumStreamScreen(
         streamViewModel.clearDetailContext()
     }
 
+    val safeLaunchPlayer: (StreamItem, String, StreamType, Long) -> Unit = { item, url, type, resumePos ->
+        val invalidReason = StreamCacheProvider.validatePlayableUrlReason(url)
+        if (invalidReason != null) {
+            missingSourceItem = item
+            missingSourceReason = invalidReason
+        } else {
+            closeDetail()
+            onPlayStream(item, url, type, resumePos)
+        }
+    }
+
     val playItem: (StreamItem, Long) -> Unit = { item, resumePos ->
         streamViewModel.resolveStream(
             item = item,
             onNoDirectStream = { fallbackItem ->
-                openDetail(fallbackItem)
-                onShowMessage("Select an addon stream or install a stream addon in Addons")
+                missingSourceItem = fallbackItem
+                missingSourceReason = null
             }
         ) { url, type ->
-            closeDetail()
-            onPlayStream(item, url, type, resumePos)
+            safeLaunchPlayer(item, url, type, resumePos)
         }
     }
 
@@ -687,8 +703,12 @@ fun QuantumStreamScreen(
             moreLikeThis = uiState.allLoadedItems,
             onPlay = { playItem(it, 0L) },
             onPlayResolvedStream = { target, resolved ->
-                closeDetail()
-                onPlayStream(target, resolved.url, resolved.streamType, 0L)
+                if (resolved.isExternal) {
+                    missingSourceItem = target
+                    missingSourceReason = "External link cannot play inside the built-in player"
+                } else {
+                    safeLaunchPlayer(target, resolved.url, resolved.streamType, 0L)
+                }
             },
             onDownloadOffline = { target ->
                 streamViewModel.resolveStream(
@@ -740,6 +760,83 @@ fun QuantumStreamScreen(
             onRemoveSource = streamViewModel::removeCustomSource,
             onRefreshSources = { streamViewModel.refreshCustomSources(silent = false) },
             onDismiss = { showSourcesSheet = false }
+        )
+    }
+
+    // Missing / Invalid Direct Stream Source Dialog (prevents black 0.0 MB/s screen)
+    missingSourceItem?.let { targetItem ->
+        AlertDialog(
+            onDismissRequest = {
+                missingSourceItem = null
+                missingSourceReason = null
+            },
+            containerColor = StreamColors.Card,
+            titleContentColor = StreamColors.TextPrimary,
+            textContentColor = StreamColors.TextSecondary,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "No Stream Source Linked",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "No direct stream source is linked for this title yet. Add a legal M3U/MP4/HLS source in Manage Sources or search in Browser.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = StreamColors.TextSecondary
+                    )
+                    if (!missingSourceReason.isNullOrBlank()) {
+                        Text(
+                            text = "Details: $missingSourceReason",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StreamColors.TextMuted
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        missingSourceItem = null
+                        missingSourceReason = null
+                        showSourcesSheet = true
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StreamColors.Crimson,
+                        contentColor = StreamColors.TextPrimary
+                    ),
+                    modifier = Modifier.testTag("stream_missing_manage_sources_button")
+                ) {
+                    Text(text = "Manage Sources", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            val title = targetItem.title
+                            missingSourceItem = null
+                            missingSourceReason = null
+                            closeDetail()
+                            onSearchInBrowser(title)
+                        },
+                        modifier = Modifier.testTag("stream_missing_browser_button")
+                    ) {
+                        Text(text = "Browser", color = StreamColors.TextPrimary)
+                    }
+                    TextButton(
+                        onClick = {
+                            missingSourceItem = null
+                            missingSourceReason = null
+                        }
+                    ) {
+                        Text(text = "Close", color = StreamColors.TextSecondary)
+                    }
+                }
+            }
         )
     }
 }

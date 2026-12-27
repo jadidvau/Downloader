@@ -26,6 +26,7 @@ import com.example.engine.VideoResolver
 import com.example.network.NetworkTelemetry
 import com.example.network.SpeedHistory
 import com.example.service.DownloadService
+import com.example.stream.StreamCacheProvider
 import com.example.stream.StreamItem
 import com.example.stream.StreamPlaybackRequest
 import com.example.stream.StreamType
@@ -657,6 +658,23 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openMediaExternally(item: DownloadEntity) {
+        val rawUrl = item.url.trim()
+        val isRemote = rawUrl.startsWith("http://", ignoreCase = true) ||
+            rawUrl.startsWith("https://", ignoreCase = true)
+        if (isRemote) {
+            val remoteUri = runCatching { Uri.parse(rawUrl) }.getOrNull()
+            if (remoteUri != null) {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(remoteUri, item.mimeType.ifBlank { "video/*" })
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { app.startActivity(intent) }
+                    .onFailure {
+                        _events.tryEmit("No app installed to open ${item.fileName}")
+                    }
+                return
+            }
+        }
         val uri = resolveShareableUri(item)
         if (uri == null) {
             _events.tryEmit("File not found in Downloads/")
@@ -679,6 +697,11 @@ class QuantumViewModel(application: Application) : AndroidViewModel(application)
         streamType: StreamType,
         initialPositionMs: Long = 0L
     ) {
+        val invalidReason = StreamCacheProvider.validatePlayableUrlReason(resolvedUrl)
+        if (invalidReason != null) {
+            _events.tryEmit("No direct stream source is linked for this title yet.")
+            return
+        }
         val uri = runCatching { Uri.parse(resolvedUrl) }.getOrNull() ?: return
         val fakeEntity = DownloadEntity(
             id = -(item.id.hashCode().toLong().let { if (it == 0L) 1L else kotlin.math.abs(it) }),

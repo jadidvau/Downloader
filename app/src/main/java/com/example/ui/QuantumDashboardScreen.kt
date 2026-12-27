@@ -405,6 +405,10 @@ fun QuantumDashboardScreen(
                         downloadsCount = state.downloads.size,
                         onOpenDownloads = { viewModel.selectTab(AppTab.DOWNLOADS) },
                         onCheckForUpdates = viewModel::checkForUpdatesManually,
+                        onSearchInBrowser = { query ->
+                            val encoded = android.net.Uri.encode("$query stream")
+                            viewModel.openInBrowser("https://www.google.com/search?q=$encoded")
+                        },
                         onPlayStream = { item, url, type, resumePos ->
                             viewModel.openStreamPlayer(item, url, type, resumePos)
                         },

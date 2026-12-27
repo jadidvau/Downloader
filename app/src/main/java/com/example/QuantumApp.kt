@@ -1,10 +1,6 @@
 package com.example
 
 import android.app.Application
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.database.StandaloneDatabaseProvider
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -20,6 +16,7 @@ import com.example.network.NetworkInterfaceManager
 import com.example.scheduler.DownloadScheduler
 import com.example.service.DownloadService
 import com.example.stream.AddonManager
+import com.example.stream.StreamCacheProvider
 import com.example.stream.StreamCatalogRepository
 import com.example.stream.StreamStore
 import com.example.updater.UpdateManager
@@ -29,7 +26,6 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-@UnstableApi
 class QuantumApp : Application(), ImageLoaderFactory {
     lateinit var preferences: QuantumPreferences
         private set
@@ -70,9 +66,6 @@ class QuantumApp : Application(), ImageLoaderFactory {
     lateinit var updateManager: UpdateManager
         private set
 
-    var mediaCache: SimpleCache? = null
-        private set
-
     override fun onCreate() {
         super.onCreate()
         DownloadService.ensureNotificationChannel(this)
@@ -99,12 +92,6 @@ class QuantumApp : Application(), ImageLoaderFactory {
                 chain.proceed(req)
             }
             .build()
-
-        mediaCache = runCatching {
-            val cacheDir = File(cacheDir, "stream_cache").apply { mkdirs() }
-            val evictor = LeastRecentlyUsedCacheEvictor(150L * 1024L * 1024L)
-            SimpleCache(cacheDir, evictor, StandaloneDatabaseProvider(this))
-        }.getOrNull()
 
         preferences = QuantumPreferences(this)
         dataUsageTracker = DataUsageTracker(this)
@@ -188,8 +175,7 @@ class QuantumApp : Application(), ImageLoaderFactory {
     }
 
     override fun onTerminate() {
-        runCatching { mediaCache?.release() }
-        mediaCache = null
+        StreamCacheProvider.release()
         downloadScheduler.stopBatteryGuard()
         dataUsageTracker.stop()
         networkManager.stop()

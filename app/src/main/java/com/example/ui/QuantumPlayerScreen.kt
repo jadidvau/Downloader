@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -69,9 +70,14 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -82,6 +88,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -120,12 +127,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -134,10 +141,10 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.example.QuantumApp
 import com.example.R
 import com.example.data.DownloadCategory
 import com.example.data.DownloadEntity
+import com.example.stream.StreamCacheProvider
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.ElectricVioletSoft
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -192,6 +199,7 @@ private data class VideoQualityTrackItem(
 )
 
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuantumPlayerScreen(
     item: DownloadEntity,
@@ -231,10 +239,13 @@ fun QuantumPlayerScreen(
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
+    var playbackErrorTitle by remember(mediaUri) { mutableStateOf<String?>(null) }
+    var playbackErrorDetail by remember(mediaUri) { mutableStateOf<String?>(null) }
     var currentPositionMs by remember { mutableLongStateOf(savedPositionMs) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
+    val seekInteractionSource = remember { MutableInteractionSource() }
 
     // Available video quality, audio & subtitle tracks from Media3
     var videoQualityTracks by remember { mutableStateOf<List<VideoQualityTrackItem>>(emptyList()) }
@@ -322,17 +333,12 @@ fun QuantumPlayerScreen(
                 2_500   // bufferForPlaybackAfterRebufferMs — quick stall recovery
             )
             .build()
-        val appCache = (context.applicationContext as? QuantumApp)?.mediaCache
         val builder = ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
-        if (isRemoteStream && appCache != null) {
-            val upstreamFactory = DefaultDataSource.Factory(context)
-            val cacheDataSourceFactory = CacheDataSource.Factory()
-                .setCache(appCache)
-                .setUpstreamDataSourceFactory(upstreamFactory)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        if (isRemoteStream) {
+            val cacheDataSourceFactory = StreamCacheProvider.createCacheDataSourceFactory(context)
             builder.setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
         }
         builder.build().apply {
@@ -383,11 +389,23 @@ fun QuantumPlayerScreen(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
+                isBuffering = playbackState == Player.STATE_BUFFERING && playbackErrorTitle == null
+                if (playbackState == Player.STATE_READY) {
+                    playbackErrorTitle = null
+                    playbackErrorDetail = null
+                }
                 val dur = exoPlayer.duration
                 if (dur > 0L && dur != C.TIME_UNSET) {
                     totalDurationMs = dur
                 }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                isPlaying = false
+                val (title, detail) = describePlaybackError(error)
+                playbackErrorTitle = title
+                playbackErrorDetail = detail
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -819,8 +837,8 @@ fun QuantumPlayerScreen(
             }
         }
 
-        // Buffering spinner when stream is loading
-        if (isBuffering && !isInPipMode) {
+        // Buffering spinner when stream is loading (hidden while error card is shown)
+        if (isBuffering && playbackErrorTitle == null && !isInPipMode) {
             CircularProgressIndicator(
                 color = ElectricViolet,
                 trackColor = QuantumBorderGlow,
@@ -829,6 +847,107 @@ fun QuantumPlayerScreen(
                     .align(Alignment.Center)
                     .size(44.dp)
             )
+        }
+
+        // Sleek Playback Error Overlay Card (surfaces real HTTP/network/format errors)
+        if (playbackErrorTitle != null && !isInPipMode) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xEE141418))
+                    .border(1.dp, Color(0x40FF5C8A), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 22.dp, vertical = 20.dp)
+                    .testTag("player_error_card")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x26FF5C8A)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = Color(0xFFFF5C8A),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = playbackErrorTitle.orEmpty(),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = QuantumTextPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = playbackErrorDetail.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QuantumTextSecondary
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            val resumeAt = exoPlayer.currentPosition.coerceAtLeast(savedPositionMs)
+                            playbackErrorTitle = null
+                            playbackErrorDetail = null
+                            isBuffering = true
+                            exoPlayer.setMediaItem(buildMediaItem(externalSubtitleUri), resumeAt)
+                            exoPlayer.prepare()
+                            exoPlayer.playWhenReady = true
+                            interactionTick++
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFE50914),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("player_error_retry_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Retry",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenExternally(item) },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, QuantumBorderGlow),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("player_error_external_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = QuantumTextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Open Externally",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = QuantumTextPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
 
         // Screen-Locked Floating Unlock Button Only
@@ -1172,7 +1291,7 @@ fun QuantumPlayerScreen(
                             }
                         }
 
-                        // Interactive Precision Seekbar
+                        // Interactive Precision Seekbar (clean circular thumb, zero stray vertical bar artifact)
                         Slider(
                             value = if (safeDurationMs > 0L) {
                                 (displayPositionMs.toFloat() / safeDurationMs.toFloat()).coerceIn(0f, 1f)
@@ -1194,11 +1313,34 @@ fun QuantumPlayerScreen(
                                 interactionTick++
                             },
                             enabled = safeDurationMs > 0L,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ElectricVioletSoft,
-                                activeTrackColor = ElectricViolet,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.22f)
-                            ),
+                            interactionSource = seekInteractionSource,
+                            thumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (safeDurationMs > 0L) ElectricVioletSoft
+                                            else Color.White.copy(alpha = 0.45f)
+                                        )
+                                )
+                            },
+                            track = { sliderState ->
+                                SliderDefaults.Track(
+                                    sliderState = sliderState,
+                                    enabled = safeDurationMs > 0L,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = ElectricVioletSoft,
+                                        activeTrackColor = ElectricViolet,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+                                        disabledActiveTrackColor = ElectricViolet.copy(alpha = 0.45f),
+                                        disabledInactiveTrackColor = Color.White.copy(alpha = 0.18f)
+                                    ),
+                                    drawStopIndicator = null,
+                                    thumbTrackGapSize = 0.dp,
+                                    modifier = Modifier.height(4.dp)
+                                )
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("player_seek_slider")
@@ -1866,6 +2008,60 @@ private fun LiveSpeedPill(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun describePlaybackError(error: PlaybackException): Pair<String, String> {
+    val cause = error.cause
+    if (cause is HttpDataSource.InvalidResponseCodeException) {
+        val code = cause.responseCode
+        val title = when (code) {
+            401 -> "Authentication Required (HTTP 401)"
+            403 -> "Stream Access Denied (HTTP 403)"
+            404 -> "Stream Not Found (HTTP 404)"
+            410 -> "Stream Link Expired (HTTP 410)"
+            416 -> "Seek Range Error (HTTP 416)"
+            in 500..599 -> "Server Error (HTTP $code)"
+            else -> "HTTP Error $code"
+        }
+        val detail = when (code) {
+            403 -> "The server blocked this request or the signed stream URL expired. Try refreshing or opening externally."
+            404 -> "The video file is missing or moved on the host server."
+            else -> "Remote server returned HTTP $code (${error.errorCodeName})."
+        }
+        return title to detail
+    }
+    if (cause is java.net.UnknownHostException ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+    ) {
+        return "No Network Connection" to "Unable to reach the stream server. Check Wi-Fi or mobile data and tap Retry."
+    }
+    if (cause is java.net.SocketTimeoutException ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+    ) {
+        return "Connection Timed Out" to "The stream server took too long to respond. Tap Retry to reconnect."
+    }
+    return when (error.errorCode) {
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
+            "Unsupported Format" to "This link isn't a valid MP4/HLS/DASH video stream (${error.errorCodeName})."
+
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+            "Video Codec Unsupported" to "Your device decoder cannot play this format. Try Open Externally (${error.errorCodeName})."
+
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            "Invalid Stream Response" to "The server rejected the stream request (${error.errorCodeName})."
+
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+            "Stream File Not Found" to "The media path could not be opened (${error.errorCodeName})."
+
+        else ->
+            "Playback Failed" to (error.localizedMessage?.take(140) ?: error.errorCodeName)
     }
 }
 
